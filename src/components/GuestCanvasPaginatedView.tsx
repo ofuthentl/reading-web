@@ -18,6 +18,7 @@ import { computeChapterCanvasLayout } from '@/lib/guestCanvasLayout';
 import {
   type CanvasFootnoteHitRect,
   type CanvasImageHitRect,
+  PAGINATED_CANVAS_PAD_X,
   paginateCanvasLayoutItems,
   paintGuestPaginatedCanvas,
 } from '@/lib/guestCanvasPages';
@@ -159,11 +160,14 @@ export const GuestCanvasPaginatedView = forwardRef<PaginatedStageHandle, GuestCa
 
     const geometry = useMemo(() => {
       const usableW = resolvePaginatedSpreadWidth(stageSize.width, settings.width);
-      const columns: 1 | 2 = usableW >= 820 ? 2 : 1;
+      // Chừa sẵn lề chỉ thị Thanh dẫn mắt vào trong usableW để tổng bề rộng canvas không bao giờ vượt stageSize.width (vá #30)
+      const padX = PAGINATED_CANVAS_PAD_X;
+      const innerW = Math.max(200, usableW - padX * 2);
+      const columns: 1 | 2 = innerW >= 800 ? 2 : 1;
       const columnGap = columns === 2 ? 48 : 0;
-      const columnWidth = Math.max(220, Math.floor((usableW - columnGap) / columns));
+      const columnWidth = Math.max(200, Math.floor((innerW - columnGap) / columns));
       const pageHeight = Math.max(260, stageSize.height);
-      return { columns, columnGap, columnWidth, pageHeight };
+      return { columns, columnGap, columnWidth, pageHeight, padX };
     }, [settings.width, stageSize.height, stageSize.width]);
 
     const { layoutItems, columnPages } = useMemo(() => {
@@ -276,11 +280,11 @@ export const GuestCanvasPaginatedView = forwardRef<PaginatedStageHandle, GuestCa
         pageHeight: geometry.pageHeight, columns: geometry.columns, theme: settings.theme,
         font: settings.font, fontWeight: settings.fontWeight,
         watermarkLabel, bitmaps: bitmapsRef.current, highlightSourceY: flashSourceY, footnoteKeys,
-        footnoteHitRectsOut: footnoteRectsRef.current, focusedTarget,
+        footnoteHitRectsOut: footnoteRectsRef.current, focusedTarget, padX: geometry.padX,
       });
     }, [
       bitmapsRef, flashSourceY, focusedTarget, footnoteKeys, geometry.columnGap, geometry.columnWidth,
-      geometry.columns, geometry.pageHeight, imageSizes, leftPage, rightPage,
+      geometry.columns, geometry.padX, geometry.pageHeight, imageSizes, leftPage, rightPage,
       settings.font, settings.fontWeight, settings.theme, watermarkLabel,
     ]);
 
@@ -349,7 +353,7 @@ export const GuestCanvasPaginatedView = forwardRef<PaginatedStageHandle, GuestCa
     return (
       <div className={`flex min-h-0 flex-1 flex-col overflow-hidden transition-all ${pageHidden ? 'blur-lg' : ''}`}>
         <div
-          className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden px-3.5 pb-2 pt-[3.75rem] sm:px-7 sm:pt-[4rem]"
+          className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden px-3.5 pb-2 pt-[calc(3.75rem+env(safe-area-inset-top,0px))] sm:px-7 sm:pt-[calc(4rem+env(safe-area-inset-top,0px))]"
           onMouseMove={(event) => updateFromClientPoint(event.clientX, event.clientY)}
           onClick={(event) => {
             if (onCloseSettings()) return;

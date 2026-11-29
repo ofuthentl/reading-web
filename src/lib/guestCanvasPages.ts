@@ -13,6 +13,8 @@ import {
   prepareProtectedCanvasSurface,
 } from '@/lib/guestCanvasPaint';
 
+export const PAGINATED_CANVAS_PAD_X = 10;
+
 export interface CanvasColumnPage {
   startY: number;
   endY: number;
@@ -101,8 +103,8 @@ function shiftColumnItems(
     if (item.kind === 'image') {
       const maxImgH = Math.max(140, pageHeight - 40);
       const scale = item.drawHeight > maxImgH ? maxImgH / item.drawHeight : 1;
-      const drawW = Math.round(item.drawWidth * scale);
-      const drawH = Math.round(item.drawHeight * scale);
+      const drawW = Math.max(1, Math.round(item.drawWidth * scale));
+      const drawH = Math.max(1, Math.round(item.drawHeight * scale));
       const imgX = offsetX + Math.round((columnWidth - drawW) / 2);
       hitRects.push({
         x: imgX,
@@ -178,6 +180,7 @@ export function paintGuestPaginatedCanvas(options: {
   footnoteKeys?: ReadonlySet<string>;
   footnoteHitRectsOut?: CanvasFootnoteHitRect[];
   focusedTarget?: { col: 0 | 1; blockIndex: number } | null;
+  padX?: number;
 }): CanvasImageHitRect[] {
   const {
     canvas,
@@ -196,10 +199,11 @@ export function paintGuestPaginatedCanvas(options: {
     footnoteKeys,
     footnoteHitRectsOut,
     focusedTarget = null,
+    padX = PAGINATED_CANVAS_PAD_X,
   } = options;
 
+  // Lề ngang cố định đã trừ vào columnWidth để bật/tắt Thanh dẫn mắt không tràn rìa hay giật ngang (vá #30)
   const totalCssW = columns === 2 ? columnWidth * 2 + columnGap : columnWidth;
-  const padX = focusedTarget ? 10 : 0;
   const surfaceW = totalCssW + padX * 2;
   canvas.style.width = `${surfaceW}px`;
   canvas.style.height = `${pageHeight}px`;

@@ -75,10 +75,10 @@
 ---
 
 ## 4. Checklist kiểm thử (bắt buộc xanh trước khi kết thúc PR 1)
-- [ ] `npm run typecheck` — 0 lỗi
-- [ ] `Set-Location workers/r2-storage; npx tsc --noEmit; Set-Location ../..` — 0 lỗi
-- [ ] `npm run lint` — 0 lỗi, 0 cảnh báo, mọi file `<= 500` dòng
-- [ ] `npm test` — toàn bộ 48 test cũ + 2 bộ test hồi quy mới (`tests/auditWave1Fixes.test.ts` & `tests/auditWave2ReaderFixes.test.ts`) đều pass
-- [ ] `npm run build` — thành công
-- [ ] `npm run check:bundle` — `dist/assets/index-*.js <= 86.04 kB` gzip
-- [ ] Đã cập nhật `docs/ARCHITECTURE.md` (nếu thêm module/helper/header CORS) và `HANDOFF.md` (< 60 dòng, không ghi hash commit) trong cùng commit cuối.
+- [x] `npm run typecheck` — 0 lỗi
+- [x] `Set-Location workers/r2-storage; npx tsc --noEmit; Set-Location ../..` — 0 lỗi
+- [x] `npm run lint` — 0 lỗi, 0 cảnh báo, mọi file `<= 500` dòng
+- [x] `npm test` — toàn bộ 48 test cũ + 2 bộ test hồi quy mới (`tests/auditWave1Fixes.test.ts` & `tests/auditWave2ReaderFixes.test.ts`) đều pass (**67/67**)
+- [x] `npm run build` — thành công
+- [x] `npm run check:bundle` — `dist/assets/index-*.js = 54.21 kB <= 86.04 kB` gzip
+- [x] Đã cập nhật `docs/ARCHITECTURE.md` (thêm `src/lib/guestChapterStreamHelpers.ts`, header CORS `X-RateLimit-Remaining`, tóm tắt PR 1) và `HANDOFF.md` (< 60 dòng, không ghi hash commit) trong cùng commit cuối.

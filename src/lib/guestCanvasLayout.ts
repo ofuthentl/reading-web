@@ -57,6 +57,8 @@ export type CanvasLayoutItem =
       rubyHeadroom?: number;
       highlightColor?: HighlightColor;
       flashHighlight?: boolean;
+      /** Văn bản gốc đủ dấu cách trước khi justifyLineFragments tách token tọa độ (vá #6) */
+      plainText?: string;
       fragments: CanvasSpanFragment[];
     }
   | {
@@ -95,6 +97,11 @@ export function getInitialGuestStageBox(): { width: number; height: number } {
   };
 }
 
+interface WrappedCanvasLine {
+  fragments: CanvasSpanFragment[];
+  plainText: string;
+}
+
 function wrapInlineSpans(
   spans: GuestInlineSpan[],
   font: ReaderFont,
@@ -103,10 +110,10 @@ function wrapInlineSpans(
   startX: number,
   forceBold = false,
   wrapOptions?: { firstLineIndent?: number; justify?: boolean; fontWeight?: ReaderFontWeight },
-): CanvasSpanFragment[][] {
+): WrappedCanvasLine[] {
   const firstIndent = Math.max(0, wrapOptions?.firstLineIndent ?? 0);
   const fontWeight = wrapOptions?.fontWeight ?? 'normal';
-  const lines: CanvasSpanFragment[][] = [];
+  const rawLines: CanvasSpanFragment[][] = [];
   let currentLine: CanvasSpanFragment[] = [];
   let cursorX = startX + firstIndent;
   const limitX = startX + Math.max(80, maxWidth);
@@ -129,7 +136,7 @@ function wrapInlineSpans(
 
   const commitLine = () => {
     if (currentLine.length > 0) {
-      lines.push(currentLine);
+      rawLines.push(currentLine);
       currentLine = [];
     }
     cursorX = startX;
@@ -201,11 +208,19 @@ function wrapInlineSpans(
   }
 
   commitLine();
+  const lines: WrappedCanvasLine[] = rawLines.map((fragments) => ({
+    fragments,
+    plainText: fragments
+      .map((f) => f.text)
+      .join('')
+      .replace(/\s+/g, ' ')
+      .trim(),
+  }));
   if (wrapOptions?.justify && lines.length > 1) {
     for (let i = 0; i < lines.length - 1; i += 1) {
       const lineStart = i === 0 ? startX + firstIndent : startX;
-      lines[i] = justifyLineFragments(
-        lines[i],
+      lines[i].fragments = justifyLineFragments(
+        lines[i].fragments,
         font,
         fontSize,
         lineStart,
@@ -224,7 +239,7 @@ function computeRubyHeadroom(fragments: readonly CanvasSpanFragment[], fontSize:
 
 function wrapPlainTitle(title: string, fontSize: number, maxWidth: number): string[] {
   const wrapped = wrapInlineSpans([{ t: title, b: 1 }], 'serif', fontSize, maxWidth, 0, true);
-  return wrapped.map((line) => line.map((f) => f.text).join('').trim()).filter(Boolean);
+  return wrapped.map((line) => line.plainText).filter(Boolean);
 }
 
 export function computeChapterCanvasLayout(options: {
@@ -297,9 +312,10 @@ export function computeChapterCanvasLayout(options: {
       let drawWidth: number;
       let drawHeight: number;
       if (known && known.width > 0 && known.height > 0) {
+        // Giữ nguyên tuyệt đối tỉ lệ khung hình gốc cho ảnh nhỏ/thanh kẻ phân cảnh thay vì ép 120x90 (vá #28)
         const scale = Math.min(1, maxImgW / known.width, maxImgH / known.height);
-        drawWidth = Math.max(120, Math.round(known.width * scale));
-        drawHeight = Math.max(90, Math.round(known.height * scale));
+        drawWidth = Math.max(1, Math.round(known.width * scale));
+        drawHeight = Math.max(1, Math.round(known.height * scale));
       } else {
         drawWidth = Math.min(maxImgW, 440);
         drawHeight = Math.round(drawWidth * 1.36);
@@ -324,8 +340,8 @@ export function computeChapterCanvasLayout(options: {
       const hLineHeight = Math.round(hSize * 1.42);
       y += Math.round(baseSize * 0.55);
       const lines = wrapInlineSpans(block.spans, 'serif', hSize, contentWidth, 0, true);
-      for (const fragments of lines) {
-        const rubyHeadroom = computeRubyHeadroom(fragments, hSize);
+      for (const line of lines) {
+        const rubyHeadroom = computeRubyHeadroom(line.fragments, hSize);
         const lineH = hLineHeight + rubyHeadroom;
         items.push({
           kind: 'text-line',
@@ -337,7 +353,8 @@ export function computeChapterCanvasLayout(options: {
           blockIndex: blockIdx,
           ...(rubyHeadroom > 0 ? { rubyHeadroom } : {}),
           ...(hlColor ? { highlightColor: hlColor } : {}),
-          fragments,
+          plainText: line.plainText,
+          fragments: line.fragments,
         });
         y += lineH;
       }
@@ -357,7 +374,7 @@ export function computeChapterCanvasLayout(options: {
         { justify: doJustify, fontWeight: settings.fontWeight },
       );
       for (let i = 0; i < lines.length; i += 1) {
-        const rubyHeadroom = computeRubyHeadroom(lines[i], baseSize);
+        const rubyHeadroom = computeRubyHeadroom(lines[i].fragments, baseSize);
         const lineH = baseLineHeight + rubyHeadroom;
         items.push({
           kind: 'text-line',
@@ -371,7 +388,8 @@ export function computeChapterCanvasLayout(options: {
           blockIndex: blockIdx,
           ...(rubyHeadroom > 0 ? { rubyHeadroom } : {}),
           ...(hlColor ? { highlightColor: hlColor } : {}),
-          fragments: lines[i],
+          plainText: lines[i].plainText,
+          fragments: lines[i].fragments,
         });
         y += lineH;
       }
@@ -404,7 +422,7 @@ export function computeChapterCanvasLayout(options: {
           { fontWeight: settings.fontWeight },
         );
         for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
-          const rubyHeadroom = computeRubyHeadroom(lines[lineIdx], baseSize);
+          const rubyHeadroom = computeRubyHeadroom(lines[lineIdx].fragments, baseSize);
           const lineH = baseLineHeight + rubyHeadroom;
           items.push({
             kind: 'text-line',
@@ -419,7 +437,8 @@ export function computeChapterCanvasLayout(options: {
             blockIndex: blockIdx,
             ...(rubyHeadroom > 0 ? { rubyHeadroom } : {}),
             ...(hlColor ? { highlightColor: hlColor } : {}),
-            fragments: lines[lineIdx],
+            plainText: lines[lineIdx].plainText,
+            fragments: lines[lineIdx].fragments,
           });
           y += lineH;
         }
@@ -434,8 +453,8 @@ export function computeChapterCanvasLayout(options: {
       justify: doJustify,
       fontWeight: settings.fontWeight,
     });
-    for (const fragments of lines) {
-      const rubyHeadroom = computeRubyHeadroom(fragments, baseSize);
+    for (const line of lines) {
+      const rubyHeadroom = computeRubyHeadroom(line.fragments, baseSize);
       const lineH = baseLineHeight + rubyHeadroom;
       items.push({
         kind: 'text-line',
@@ -447,7 +466,8 @@ export function computeChapterCanvasLayout(options: {
         blockIndex: blockIdx,
         ...(rubyHeadroom > 0 ? { rubyHeadroom } : {}),
         ...(hlColor ? { highlightColor: hlColor } : {}),
-        fragments,
+        plainText: line.plainText,
+        fragments: line.fragments,
       });
       y += lineH;
     }

@@ -186,9 +186,16 @@ export function isToggleFlagEnabled(rPr: Element, tagName: string): boolean {
 export const RASTER_IMAGE_EXT_RE = /\.(?:avif|bmp|gif|jfif|jpe?g|png|webp)$/i;
 export const RENDERABLE_IMAGE_EXT_RE = /\.(?:avif|bmp|gif|jfif|jpe?g|png|svg|webp)$/i;
 
-export function findImageRelIds(node: Element): string[] {
+export function findImageRelIds(
+  node: Element,
+  options?: { includeTextBoxContent?: boolean },
+): string[] {
+  const includeTextBoxContent = Boolean(options?.includeTextBoxContent);
   const ids: string[] = [];
   const walk = (el: Element) => {
+    if (!includeTextBoxContent && el.localName === 'txbxContent') {
+      return;
+    }
     if (el.localName === 'AlternateContent') {
       const choice = findDirectChild(el, 'Choice') || findDirectChild(el, 'Fallback');
       if (choice) walk(choice);
@@ -207,6 +214,26 @@ export function findImageRelIds(node: Element): string[] {
   };
   walk(node);
   return ids;
+}
+
+export function findDirectTextBoxes(node: Element): Element[] {
+  const boxes: Element[] = [];
+  const walk = (el: Element) => {
+    if (el.localName === 'AlternateContent') {
+      const choice = findDirectChild(el, 'Choice') || findDirectChild(el, 'Fallback');
+      if (choice) walk(choice);
+      return;
+    }
+    if (el.localName === 'txbxContent') {
+      boxes.push(el);
+      return;
+    }
+    for (let i = 0; i < el.children.length; i += 1) {
+      walk(el.children[i]);
+    }
+  };
+  walk(node);
+  return boxes;
 }
 
 /**
@@ -234,7 +261,7 @@ export async function collectDocxCoverCandidates(zip: JSZip): Promise<string[]> 
   if (documentXml && rels.size > 0) {
     const doc = new DOMParser().parseFromString(documentXml, 'application/xml');
     if (doc.documentElement) {
-      for (const relId of findImageRelIds(doc.documentElement)) {
+      for (const relId of findImageRelIds(doc.documentElement, { includeTextBoxContent: true })) {
         const rel = rels.get(relId);
         if (rel && !rel.external) {
           pushCandidate(resolveDocxPath('word', rel.target));
@@ -271,30 +298,89 @@ export async function collectDocxCoverCandidates(zip: JSZip): Promise<string[]> 
   return candidates;
 }
 
-export async function parseDocxNotes(
-  zip: JSZip,
-  xmlPath: 'word/footnotes.xml' | 'word/endnotes.xml',
+function extractNoteParagraphText(pEl: Element): string {
+  const parts: string[] = [];
+  const walk = (el: Element) => {
+    if (el.localName === 'AlternateContent') {
+      const branch = findDirectChild(el, 'Choice') || findDirectChild(el, 'Fallback');
+      if (branch) walk(branch);
+      return;
+    }
+    if (
+      el.localName === 'del' ||
+      el.localName === 'pPr' ||
+      el.localName === 'rPr' ||
+      el.localName === 'footnoteRef' ||
+      el.localName === 'endnoteRef'
+    ) {
+      return;
+    }
+    if (el.localName === 't' && el.textContent) {
+      parts.push(el.textContent.normalize('NFC'));
+      return;
+    }
+    if (el.localName === 'tab') {
+      parts.push(' ');
+      return;
+    }
+    if (el.localName === 'br' || el.localName === 'cr') {
+      parts.push('\n');
+      return;
+    }
+    for (let i = 0; i < el.children.length; i += 1) {
+      walk(el.children[i]);
+    }
+  };
+  walk(pEl);
+  return parts
+    .join('')
+    .split('\n')
+    .map((line) => line.replace(/[ \t\r]+/g, ' ').trim())
+    .filter(Boolean)
+    .join('\n');
+}
+
+export function parseDocxNoteMap(
+  xml: string,
   itemTag: 'footnote' | 'endnote',
-): Promise<Map<string, string>> {
+): Map<string, string> {
   const notes = new Map<string, string>();
-  const xml = await zip.file(xmlPath)?.async('string');
-  if (!xml) return notes;
   const doc = new DOMParser().parseFromString(xml, 'application/xml');
   for (const el of Array.from(doc.getElementsByTagName('*'))) {
     if (el.localName !== itemTag) continue;
     const id = getAttr(el, 'id');
     const type = getAttr(el, 'type')?.toLowerCase();
     if (!id || Number(id) <= 0 || type === 'separator' || type === 'continuationseparator') continue;
-    const textParts: string[] = [];
-    for (const t of Array.from(el.getElementsByTagName('*'))) {
-      if (t.localName === 't' && t.textContent) {
-        textParts.push(t.textContent.normalize('NFC'));
-      } else if (t.localName === 'br' || t.localName === 'cr') {
-        textParts.push('\n');
+    const paragraphs: string[] = [];
+    const walkNoteBlocks = (container: Element) => {
+      for (const child of Array.from(container.children)) {
+        if (child.localName === 'AlternateContent') {
+          const branch = findDirectChild(child, 'Choice') || findDirectChild(child, 'Fallback');
+          if (branch) walkNoteBlocks(branch);
+        } else if (child.localName === 'p') {
+          const pText = extractNoteParagraphText(child);
+          if (pText) paragraphs.push(pText);
+        } else if (child.localName === 'sdt') {
+          const content = findDirectChild(child, 'sdtContent');
+          if (content) walkNoteBlocks(content);
+        } else if (child.localName === 'tbl' || child.localName === 'tr' || child.localName === 'tc') {
+          walkNoteBlocks(child);
+        }
       }
-    }
-    const clean = textParts.join('').replace(/\s+/g, ' ').trim();
+    };
+    walkNoteBlocks(el);
+    const clean = paragraphs.join('\n').trim();
     if (clean) notes.set(id, clean);
   }
   return notes;
+}
+
+export async function parseDocxNotes(
+  zip: JSZip,
+  xmlPath: 'word/footnotes.xml' | 'word/endnotes.xml',
+  itemTag: 'footnote' | 'endnote',
+): Promise<Map<string, string>> {
+  const xml = await zip.file(xmlPath)?.async('string');
+  if (!xml) return new Map();
+  return parseDocxNoteMap(xml, itemTag);
 }

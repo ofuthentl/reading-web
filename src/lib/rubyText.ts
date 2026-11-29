@@ -9,6 +9,31 @@ export interface RubyTextPair {
   rt?: string;
 }
 
+/** Danh sách thẻ ranh giới khối dùng chung giữa trích chữ thuần (parsers/search) và Highlights DOM (vá #10 & #42) */
+export const DOM_BLOCK_BOUNDARY_TAGS = new Set([
+  'P',
+  'DIV',
+  'LI',
+  'BLOCKQUOTE',
+  'H1',
+  'H2',
+  'H3',
+  'H4',
+  'H5',
+  'H6',
+  'TR',
+  'TD',
+  'TH',
+  'FIGCAPTION',
+  'PRE',
+  'SECTION',
+  'ARTICLE',
+  'DT',
+  'DD',
+  'CAPTION',
+  'SUMMARY',
+]);
+
 export function isInsideRubyAnnotation(node: Node | null | undefined, stopAt?: Node | null): boolean {
   let cur: Node | null | undefined = node;
   while (cur && cur !== stopAt) {
@@ -21,26 +46,61 @@ export function isInsideRubyAnnotation(node: Node | null | undefined, stopAt?: N
   return false;
 }
 
+function findEnclosingBlockBoundary(node: Node, stopAt: Node): Node {
+  let cur: Node | null = node.parentNode;
+  while (cur && cur !== stopAt) {
+    if (
+      cur.nodeType === Node.ELEMENT_NODE &&
+      DOM_BLOCK_BOUNDARY_TAGS.has((cur as Element).tagName.toUpperCase())
+    ) {
+      return cur;
+    }
+    cur = cur.parentNode;
+  }
+  return stopAt;
+}
+
 export function extractTextExcludingRubyAnnotations(root: Node | null | undefined): string {
   if (!root) return '';
-  if (root.nodeType === Node.ELEMENT_NODE) {
-    const el = root as Element;
-    if (!el.querySelector('rt, rp')) {
-      return el.textContent || '';
-    }
-  } else if (root.nodeType === Node.TEXT_NODE) {
+  if (root.nodeType === Node.TEXT_NODE) {
     return isInsideRubyAnnotation(root) ? '' : root.nodeValue || '';
   }
 
   const doc = root.ownerDocument || (typeof document !== 'undefined' ? document : null);
   if (!doc) return root.textContent || '';
 
-  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
   let out = '';
+  let lastBlock: Node | null = null;
   let current = walker.nextNode();
   while (current) {
+    if (current.nodeType === Node.ELEMENT_NODE) {
+      const el = current as Element;
+      if (el.tagName.toUpperCase() === 'BR' && !isInsideRubyAnnotation(el, root)) {
+        if (out.length > 0 && !/\s$/.test(out)) {
+          out += ' ';
+        }
+      }
+      current = walker.nextNode();
+      continue;
+    }
+
     if (!isInsideRubyAnnotation(current, root)) {
-      out += current.nodeValue || '';
+      const val = current.nodeValue || '';
+      if (val.length > 0) {
+        const block = findEnclosingBlockBoundary(current, root);
+        if (
+          lastBlock &&
+          block !== lastBlock &&
+          out.length > 0 &&
+          !/\s$/.test(out) &&
+          !/^\s/.test(val)
+        ) {
+          out += ' ';
+        }
+        lastBlock = block;
+        out += val;
+      }
     }
     current = walker.nextNode();
   }
@@ -56,11 +116,7 @@ export function extractRangeTextExcludingRuby(range: Range): string {
     return range.toString();
   }
   const frag = range.cloneContents();
-  const annotations = frag.querySelectorAll('rt, rp');
-  if (annotations.length > 0) {
-    annotations.forEach((node) => node.remove());
-  }
-  return frag.textContent || '';
+  return extractTextExcludingRubyAnnotations(frag);
 }
 
 function joinRtSegment(prevRt: string, nextRt: string): string {

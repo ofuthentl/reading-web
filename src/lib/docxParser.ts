@@ -9,6 +9,7 @@ import {
   collectDocxCoverCandidates,
   escapeHtml,
   findDirectChild,
+  findDirectTextBoxes,
   findImageRelIds,
   getAttr,
   guessImageMimeType,
@@ -91,6 +92,40 @@ async function resolveImagePlaceholder(ctx: DocxRenderContext, relId: string): P
   return token;
 }
 
+async function renderRubyElement(
+  rubyEl: Element,
+  ctx: DocxRenderContext,
+  noteRefs: Array<{ key: string; label: string; text: string }>,
+): Promise<{ html: string; text: string; hasMedia: boolean }> {
+  const rubyBase = findDirectChild(rubyEl, 'rubyBase');
+  const rtNode = findDirectChild(rubyEl, 'rt');
+  let baseHtml = '';
+  let baseText = '';
+  let rtText = '';
+  let hasMedia = false;
+  if (rubyBase) {
+    for (const child of Array.from(rubyBase.children)) {
+      if (child.localName === 'r') {
+        const rendered = await renderRunElement(child, ctx, noteRefs);
+        baseHtml += rendered.html;
+        baseText += rendered.text;
+        if (rendered.hasMedia) hasMedia = true;
+      }
+    }
+  }
+  if (rtNode) {
+    rtText = (rtNode.textContent || '').replace(/\s+/g, ' ').trim().normalize('NFC');
+  }
+  if (!baseHtml) return { html: '', text: '', hasMedia: false };
+  return {
+    html: rtText
+      ? `<ruby>${baseHtml}<rp>(</rp><rt>${escapeHtml(rtText)}</rt><rp>)</rp></ruby>`
+      : baseHtml,
+    text: baseText,
+    hasMedia,
+  };
+}
+
 async function renderRunElement(
   runEl: Element,
   ctx: DocxRenderContext,
@@ -131,6 +166,14 @@ async function renderRunElement(
         }
         break;
       }
+      case 'ruby': {
+        // Hỗ trợ chuẩn OOXML <w:r><w:ruby> chứa Furigana/Kanji trong văn bản Word (vá #11)
+        const rendered = await renderRubyElement(child, ctx, noteRefs);
+        html += rendered.html;
+        text += rendered.text;
+        if (rendered.hasMedia) hasMedia = true;
+        break;
+      }
       case 'drawing':
       case 'pict': {
         for (const relId of findImageRelIds(child)) {
@@ -140,8 +183,7 @@ async function renderRunElement(
             hasMedia = true;
           }
         }
-        for (const txbx of Array.from(child.getElementsByTagName('*'))) {
-          if (txbx.localName !== 'txbxContent') continue;
+        for (const txbx of findDirectTextBoxes(child)) {
           for (const p of Array.from(txbx.children)) {
             if (p.localName !== 'p') continue;
             const inner = await renderParagraphContent(p, ctx, noteRefs);
@@ -228,30 +270,10 @@ async function renderParagraphContent(
         break;
       }
       case 'ruby': {
-        const rubyBase = findDirectChild(node, 'rubyBase');
-        const rtNode = findDirectChild(node, 'rt');
-        let baseHtml = '';
-        let baseText = '';
-        let rtText = '';
-        if (rubyBase) {
-          for (const child of Array.from(rubyBase.children)) {
-            if (child.localName === 'r') {
-              const rendered = await renderRunElement(child, ctx, noteRefs);
-              baseHtml += rendered.html;
-              baseText += rendered.text;
-              if (rendered.hasMedia) hasMedia = true;
-            }
-          }
-        }
-        if (rtNode) {
-          rtText = (rtNode.textContent || '').replace(/\s+/g, ' ').trim();
-        }
-        if (baseHtml) {
-          html += rtText
-            ? `<ruby>${baseHtml}<rp>(</rp><rt>${escapeHtml(rtText)}</rt><rp>)</rp></ruby>`
-            : baseHtml;
-          text += baseText;
-        }
+        const rendered = await renderRubyElement(node, ctx, noteRefs);
+        html += rendered.html;
+        text += rendered.text;
+        if (rendered.hasMedia) hasMedia = true;
         break;
       }
       case 'ins':

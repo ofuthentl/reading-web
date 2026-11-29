@@ -109,6 +109,12 @@ export function flashDomSearchElement(element: HTMLElement, durationMs = 2250): 
   };
 }
 
+function getCanvasTextLineText(
+  item: Extract<CanvasLayoutItem, { kind: 'text-line' }>,
+): string {
+  return item.plainText ?? item.fragments.map((f) => f.text).join('');
+}
+
 /**
  * Tìm chỉ số dòng `CanvasLayoutItem` khớp với từ khoá tìm kiếm trên `GuestCanvasReader`
  * (bảo toàn 100% D-028: xử lý trên mảng layout trong RAM, 0 node văn bản DOM).
@@ -130,7 +136,7 @@ export function findCanvasItemIndexForQuery(
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i];
       if (item.kind !== 'text-line') continue;
-      const lineText = item.fragments.map((f) => f.text).join('');
+      const lineText = getCanvasTextLineText(item);
       const hits = matcher(lineText);
       if (hits > 0) {
         if (firstMatchIdx === -1) firstMatchIdx = i;
@@ -145,7 +151,7 @@ export function findCanvasItemIndexForQuery(
       const cur = items[i];
       const nxt = items[i + 1];
       if (cur.kind !== 'text-line' || nxt.kind !== 'text-line') continue;
-      const pairText = `${cur.fragments.map((f) => f.text).join('')} ${nxt.fragments.map((f) => f.text).join('')}`;
+      const pairText = `${getCanvasTextLineText(cur)} ${getCanvasTextLineText(nxt)}`;
       if (matcher(pairText) > 0) return i;
     }
     return -1;
