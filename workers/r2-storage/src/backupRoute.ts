@@ -10,6 +10,9 @@ import type { Env } from './booksDb';
 export { exportOwnerBackup };
 
 const D1_BATCH_STMT_CHUNK = 40;
+export const MAX_ATOMIC_REPLACE_STATEMENTS = 500;
+const REVERSE_PAIR_DELETE_CHUNK = 30; // 30 cặp * 2 = 60 params < 90
+const MERGE_IN_DELETE_CHUNK = 50; // 50 params < 90
 
 async function executeStatementsInBatches(
   db: D1Database,
@@ -18,6 +21,57 @@ async function executeStatementsInBatches(
   for (let i = 0; i < statements.length; i += D1_BATCH_STMT_CHUNK) {
     const chunk = statements.slice(i, i + D1_BATCH_STMT_CHUNK);
     if (chunk.length > 0) await db.batch(chunk);
+  }
+}
+
+function pushMultiRowStatements<T>(
+  db: D1Database,
+  statements: D1PreparedStatement[],
+  items: readonly T[],
+  chunkSize: number,
+  rowPlaceholder: string,
+  buildSql: (valuesSql: string) => string,
+  appendParams: (item: T, params: unknown[]) => void,
+): void {
+  for (let i = 0; i < items.length; i += chunkSize) {
+    const chunk = items.slice(i, i + chunkSize);
+    const valuesSql = chunk.map(() => rowPlaceholder).join(', ');
+    const params: unknown[] = [];
+    for (const item of chunk) appendParams(item, params);
+    statements.push(db.prepare(buildSql(valuesSql)).bind(...params));
+  }
+}
+
+function pushDeleteByInColumn(
+  db: D1Database,
+  statements: D1PreparedStatement[],
+  table: string,
+  column: string,
+  values: readonly string[],
+): void {
+  for (let i = 0; i < values.length; i += MERGE_IN_DELETE_CHUNK) {
+    const chunk = values.slice(i, i + MERGE_IN_DELETE_CHUNK);
+    const placeholders = chunk.map(() => '?').join(', ');
+    statements.push(
+      db.prepare(`DELETE FROM ${table} WHERE ${column} IN (${placeholders})`).bind(...chunk),
+    );
+  }
+}
+
+function pushDeleteByPairColumns(
+  db: D1Database,
+  statements: D1PreparedStatement[],
+  table: string,
+  colA: string,
+  colB: string,
+  pairs: ReadonlyArray<readonly [string, string]>,
+): void {
+  for (let i = 0; i < pairs.length; i += REVERSE_PAIR_DELETE_CHUNK) {
+    const chunk = pairs.slice(i, i + REVERSE_PAIR_DELETE_CHUNK);
+    const whereSql = chunk.map(() => `(${colA} = ? AND ${colB} = ?)`).join(' OR ');
+    const params: unknown[] = [];
+    for (const [a, b] of chunk) params.push(a, b);
+    statements.push(db.prepare(`DELETE FROM ${table} WHERE ${whereSql}`).bind(...params));
   }
 }
 
@@ -70,12 +124,25 @@ export async function importOwnerBackupData(
     );
   }
 
-  // Progress (12 params/row -> 7 rows = 84 params < 100)
-  for (let i = 0; i < validProgress.length; i += 7) {
-    const chunk = validProgress.slice(i, i + 7);
-    const valuesSql = chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
-    const params: unknown[] = [];
-    for (const p of chunk) {
+  // Progress (12 params/row -> 7 rows = 84 params < 90)
+  pushMultiRowStatements(
+    db,
+    statements,
+    validProgress,
+    7,
+    '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    (valuesSql) =>
+      `INSERT INTO reading_progress
+         (book_id, chapter_id, chapter_index, chapter_title, total_chapters, scroll_ratio, scroll_top, completed, book_percent, reading_seconds, reread_count, updated_at)
+       VALUES ${valuesSql}
+       ON CONFLICT(book_id) DO UPDATE SET
+         chapter_id = excluded.chapter_id, chapter_index = excluded.chapter_index,
+         chapter_title = excluded.chapter_title, total_chapters = excluded.total_chapters,
+         scroll_ratio = excluded.scroll_ratio, scroll_top = excluded.scroll_top,
+         completed = excluded.completed, book_percent = excluded.book_percent,
+         reading_seconds = excluded.reading_seconds, reread_count = excluded.reread_count,
+         updated_at = excluded.updated_at`,
+    (p, params) =>
       params.push(
         p.bookId,
         p.chapterId,
@@ -89,32 +156,26 @@ export async function importOwnerBackupData(
         p.readingSeconds,
         p.rereadCount,
         p.updatedAt,
-      );
-    }
-    statements.push(
-      db
-        .prepare(
-          `INSERT INTO reading_progress
-             (book_id, chapter_id, chapter_index, chapter_title, total_chapters, scroll_ratio, scroll_top, completed, book_percent, reading_seconds, reread_count, updated_at)
-           VALUES ${valuesSql}
-           ON CONFLICT(book_id) DO UPDATE SET
-             chapter_id = excluded.chapter_id, chapter_index = excluded.chapter_index,
-             chapter_title = excluded.chapter_title, total_chapters = excluded.total_chapters,
-             scroll_ratio = excluded.scroll_ratio, scroll_top = excluded.scroll_top,
-             completed = excluded.completed, book_percent = excluded.book_percent,
-             reading_seconds = excluded.reading_seconds, reread_count = excluded.reread_count,
-             updated_at = excluded.updated_at`,
-        )
-        .bind(...params),
-    );
-  }
+      ),
+  );
 
-  // Bookmarks (9 params + literal 'owner' -> 8 rows = 72 params)
-  for (let i = 0; i < validBookmarks.length; i += 8) {
-    const chunk = validBookmarks.slice(i, i + 8);
-    const valuesSql = chunk.map(() => "(?, 'owner', ?, ?, ?, ?, ?, ?, ?, ?)").join(', ');
-    const params: unknown[] = [];
-    for (const b of chunk) {
+  // Bookmarks (9 params + 'owner' -> 8 rows = 72 params)
+  pushMultiRowStatements(
+    db,
+    statements,
+    validBookmarks,
+    8,
+    "(?, 'owner', ?, ?, ?, ?, ?, ?, ?, ?)",
+    (valuesSql) =>
+      `INSERT INTO book_bookmarks
+         (id, user_scope, book_id, chapter_id, chapter_index, chapter_title, scroll_ratio, label, note, created_at)
+       VALUES ${valuesSql}
+       ON CONFLICT(id) DO UPDATE SET
+         chapter_id = excluded.chapter_id, chapter_index = excluded.chapter_index,
+         chapter_title = excluded.chapter_title, scroll_ratio = excluded.scroll_ratio,
+         label = excluded.label, note = excluded.note, created_at = excluded.created_at
+       WHERE book_bookmarks.user_scope = 'owner'`,
+    (b, params) =>
       params.push(
         b.id,
         b.bookId,
@@ -125,30 +186,26 @@ export async function importOwnerBackupData(
         b.label,
         b.note,
         b.createdAt,
-      );
-    }
-    statements.push(
-      db
-        .prepare(
-          `INSERT INTO book_bookmarks
-             (id, user_scope, book_id, chapter_id, chapter_index, chapter_title, scroll_ratio, label, note, created_at)
-           VALUES ${valuesSql}
-           ON CONFLICT(id) DO UPDATE SET
-             chapter_id = excluded.chapter_id, chapter_index = excluded.chapter_index,
-             chapter_title = excluded.chapter_title, scroll_ratio = excluded.scroll_ratio,
-             label = excluded.label, note = excluded.note, created_at = excluded.created_at
-           WHERE book_bookmarks.user_scope = 'owner'`,
-        )
-        .bind(...params),
-    );
-  }
+      ),
+  );
 
-  // Highlights (10 params + literal 'owner' -> 8 rows = 80 params)
-  for (let i = 0; i < validHighlights.length; i += 8) {
-    const chunk = validHighlights.slice(i, i + 8);
-    const valuesSql = chunk.map(() => "(?, 'owner', ?, ?, ?, ?, ?, ?, ?, ?, ?)").join(', ');
-    const params: unknown[] = [];
-    for (const h of chunk) {
+  // Highlights (10 params + 'owner' -> 8 rows = 80 params)
+  pushMultiRowStatements(
+    db,
+    statements,
+    validHighlights,
+    8,
+    "(?, 'owner', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    (valuesSql) =>
+      `INSERT INTO book_highlights
+         (id, user_scope, book_id, chapter_id, chapter_index, chapter_title, quote_text, note, color, locator_json, created_at)
+       VALUES ${valuesSql}
+       ON CONFLICT(id) DO UPDATE SET
+         chapter_id = excluded.chapter_id, chapter_index = excluded.chapter_index,
+         chapter_title = excluded.chapter_title, quote_text = excluded.quote_text,
+         note = excluded.note, color = excluded.color, locator_json = excluded.locator_json
+       WHERE book_highlights.user_scope = 'owner'`,
+    (h, params) =>
       params.push(
         h.id,
         h.bookId,
@@ -160,30 +217,24 @@ export async function importOwnerBackupData(
         h.color,
         h.locatorJson,
         h.createdAt,
-      );
-    }
-    statements.push(
-      db
-        .prepare(
-          `INSERT INTO book_highlights
-             (id, user_scope, book_id, chapter_id, chapter_index, chapter_title, quote_text, note, color, locator_json, created_at)
-           VALUES ${valuesSql}
-           ON CONFLICT(id) DO UPDATE SET
-             chapter_id = excluded.chapter_id, chapter_index = excluded.chapter_index,
-             chapter_title = excluded.chapter_title, quote_text = excluded.quote_text,
-             note = excluded.note, color = excluded.color, locator_json = excluded.locator_json
-           WHERE book_highlights.user_scope = 'owner'`,
-        )
-        .bind(...params),
-    );
-  }
+      ),
+  );
 
   // Shelf Prefs (6 params/row -> 14 rows = 84 params)
-  for (let i = 0; i < backup.data.shelfPrefs.length; i += 14) {
-    const chunk = backup.data.shelfPrefs.slice(i, i + 14);
-    const valuesSql = chunk.map(() => '(?, ?, ?, ?, ?, ?)').join(', ');
-    const params: unknown[] = [];
-    for (const pref of chunk) {
+  pushMultiRowStatements(
+    db,
+    statements,
+    backup.data.shelfPrefs,
+    14,
+    '(?, ?, ?, ?, ?, ?)',
+    (valuesSql) =>
+      `INSERT INTO shelf_prefs (shelf_key, cover_book_id, is_favorite, tags_json, alt_titles_json, updated_at)
+       VALUES ${valuesSql}
+       ON CONFLICT(shelf_key) DO UPDATE SET
+         cover_book_id = excluded.cover_book_id, is_favorite = excluded.is_favorite,
+         tags_json = excluded.tags_json, alt_titles_json = excluded.alt_titles_json,
+         updated_at = excluded.updated_at`,
+    (pref, params) => {
       const safeCoverId =
         pref.coverBookId && existingBookIds.has(pref.coverBookId) ? pref.coverBookId : null;
       params.push(
@@ -194,204 +245,226 @@ export async function importOwnerBackupData(
         pref.altTitles.length > 0 ? JSON.stringify(pref.altTitles) : null,
         pref.updatedAt,
       );
-    }
-    statements.push(
-      db
-        .prepare(
-          `INSERT INTO shelf_prefs (shelf_key, cover_book_id, is_favorite, tags_json, alt_titles_json, updated_at)
-           VALUES ${valuesSql}
-           ON CONFLICT(shelf_key) DO UPDATE SET
-             cover_book_id = excluded.cover_book_id, is_favorite = excluded.is_favorite,
-             tags_json = excluded.tags_json, alt_titles_json = excluded.alt_titles_json,
-             updated_at = excluded.updated_at`,
-        )
-        .bind(...params),
-    );
-  }
+    },
+  );
 
-  // Shelf Relations (4 params/row -> 20 rows = 80 params)
-  for (let i = 0; i < backup.data.shelfRelations.length; i += 20) {
-    const chunk = backup.data.shelfRelations.slice(i, i + 20);
-    const valuesSql = chunk.map(() => '(?, ?, ?, ?)').join(', ');
-    const params: unknown[] = [];
-    for (const rel of chunk) {
-      params.push(rel.sourceShelfKey, rel.targetShelfKey, rel.relationType, rel.createdAt);
-    }
-    statements.push(
-      db
-        .prepare(
-          `INSERT INTO shelf_relations (source_shelf_key, target_shelf_key, relation_type, created_at)
-           VALUES ${valuesSql}
-           ON CONFLICT(source_shelf_key, target_shelf_key) DO UPDATE SET
-             relation_type = excluded.relation_type, created_at = excluded.created_at`,
-        )
-        .bind(...params),
+  // Shelf Relations: merge xoá cạnh ngược (target, source) trước khi chèn (Lỗi #37)
+  if (mode === 'merge' && backup.data.shelfRelations.length > 0) {
+    pushDeleteByPairColumns(
+      db,
+      statements,
+      'shelf_relations',
+      'source_shelf_key',
+      'target_shelf_key',
+      backup.data.shelfRelations.map((rel) => [rel.targetShelfKey, rel.sourceShelfKey] as const),
     );
   }
+  pushMultiRowStatements(
+    db,
+    statements,
+    backup.data.shelfRelations,
+    20,
+    '(?, ?, ?, ?)',
+    (valuesSql) =>
+      `INSERT INTO shelf_relations (source_shelf_key, target_shelf_key, relation_type, created_at)
+       VALUES ${valuesSql}
+       ON CONFLICT(source_shelf_key, target_shelf_key) DO UPDATE SET
+         relation_type = excluded.relation_type, created_at = excluded.created_at`,
+    (rel, params) =>
+      params.push(rel.sourceShelfKey, rel.targetShelfKey, rel.relationType, rel.createdAt),
+  );
 
   // Plan to Read (2 params + 'owner' -> 30 rows = 60 params)
-  for (let i = 0; i < backup.data.planToRead.shelves.length; i += 30) {
-    const chunk = backup.data.planToRead.shelves.slice(i, i + 30);
-    const valuesSql = chunk.map(() => "('owner', ?, ?)").join(', ');
-    const params: unknown[] = [];
-    for (const item of chunk) params.push(item.shelfKey, item.createdAt);
-    statements.push(
-      db
-        .prepare(
-          `INSERT INTO user_plan_to_read (user_scope, shelf_key, created_at)
-           VALUES ${valuesSql}
-           ON CONFLICT(user_scope, shelf_key) DO UPDATE SET created_at = excluded.created_at`,
-        )
-        .bind(...params),
-    );
-  }
-  for (let i = 0; i < validPtrBooks.length; i += 30) {
-    const chunk = validPtrBooks.slice(i, i + 30);
-    const valuesSql = chunk.map(() => "('owner', ?, ?)").join(', ');
-    const params: unknown[] = [];
-    for (const item of chunk) params.push(item.bookId, item.createdAt);
-    statements.push(
-      db
-        .prepare(
-          `INSERT INTO user_plan_to_read_books (user_scope, book_id, created_at)
-           VALUES ${valuesSql}
-           ON CONFLICT(user_scope, book_id) DO UPDATE SET created_at = excluded.created_at`,
-        )
-        .bind(...params),
-    );
-  }
+  pushMultiRowStatements(
+    db,
+    statements,
+    backup.data.planToRead.shelves,
+    30,
+    "('owner', ?, ?)",
+    (valuesSql) =>
+      `INSERT INTO user_plan_to_read (user_scope, shelf_key, created_at)
+       VALUES ${valuesSql}
+       ON CONFLICT(user_scope, shelf_key) DO UPDATE SET created_at = excluded.created_at`,
+    (item, params) => params.push(item.shelfKey, item.createdAt),
+  );
+  pushMultiRowStatements(
+    db,
+    statements,
+    validPtrBooks,
+    30,
+    "('owner', ?, ?)",
+    (valuesSql) =>
+      `INSERT INTO user_plan_to_read_books (user_scope, book_id, created_at)
+       VALUES ${valuesSql}
+       ON CONFLICT(user_scope, book_id) DO UPDATE SET created_at = excluded.created_at`,
+    (item, params) => params.push(item.bookId, item.createdAt),
+  );
 
-  // Collections + collection_shelves
-  for (const col of backup.data.collections) {
-    statements.push(
-      db
-        .prepare(
-          `INSERT INTO custom_collections (id, name, description, sort_order, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?)
-           ON CONFLICT(id) DO UPDATE SET
-             name = excluded.name, description = excluded.description,
-             sort_order = excluded.sort_order, updated_at = excluded.updated_at`,
-        )
-        .bind(col.id, col.name, col.description, col.sortOrder, col.createdAt, col.updatedAt),
+  // Custom Collections (multi-row: 6 params/row -> 14 rows = 84 params) + collection_shelves (3 params -> 28 rows = 84)
+  pushMultiRowStatements(
+    db,
+    statements,
+    backup.data.collections,
+    14,
+    '(?, ?, ?, ?, ?, ?)',
+    (valuesSql) =>
+      `INSERT INTO custom_collections (id, name, description, sort_order, created_at, updated_at)
+       VALUES ${valuesSql}
+       ON CONFLICT(id) DO UPDATE SET
+         name = excluded.name, description = excluded.description,
+         sort_order = excluded.sort_order, updated_at = excluded.updated_at`,
+    (col, params) =>
+      params.push(col.id, col.name, col.description, col.sortOrder, col.createdAt, col.updatedAt),
+  );
+  if (mode === 'merge' && backup.data.collections.length > 0) {
+    pushDeleteByInColumn(
+      db,
+      statements,
+      'collection_shelves',
+      'collection_id',
+      backup.data.collections.map((col) => col.id),
     );
-    if (mode === 'merge') {
-      statements.push(
-        db.prepare('DELETE FROM collection_shelves WHERE collection_id = ?').bind(col.id),
-      );
-    }
-    for (let i = 0; i < col.shelfKeys.length; i += 25) {
-      const chunk = col.shelfKeys.slice(i, i + 25);
-      const valuesSql = chunk.map(() => '(?, ?, ?)').join(', ');
-      const params: unknown[] = [];
-      chunk.forEach((key, offset) => params.push(col.id, key, i + offset));
-      statements.push(
-        db
-          .prepare(
-            `INSERT INTO collection_shelves (collection_id, shelf_key, sort_order) VALUES ${valuesSql}`,
-          )
-          .bind(...params),
-      );
-    }
   }
+  const flatCollectionShelves = backup.data.collections.flatMap((col) =>
+    col.shelfKeys.map((shelfKey, sortOrder) => ({ collectionId: col.id, shelfKey, sortOrder })),
+  );
+  pushMultiRowStatements(
+    db,
+    statements,
+    flatCollectionShelves,
+    28,
+    '(?, ?, ?)',
+    (valuesSql) =>
+      `INSERT INTO collection_shelves (collection_id, shelf_key, sort_order) VALUES ${valuesSql}`,
+    (row, params) => params.push(row.collectionId, row.shelfKey, row.sortOrder),
+  );
 
-  // Access Rules (Shelf, Book, Chapter)
-  for (const rule of backup.data.accessRules.shelves) {
-    if (mode === 'merge') {
-      statements.push(
-        db.prepare('DELETE FROM shelf_guest_grants WHERE shelf_key = ?').bind(rule.shelfKey),
-      );
-    }
-    statements.push(
-      db
-        .prepare(
-          `INSERT INTO shelf_access_rules (shelf_key, access_mode, updated_at)
-           VALUES (?, ?, ?)
-           ON CONFLICT(shelf_key) DO UPDATE SET
-             access_mode = excluded.access_mode, updated_at = excluded.updated_at`,
-        )
-        .bind(rule.shelfKey, rule.mode, rule.updatedAt),
+  // Shelf Access Rules (3 params -> 28 rows = 84) + grants (4 params -> 20 rows = 80)
+  const shelfRules = backup.data.accessRules.shelves;
+  if (mode === 'merge' && shelfRules.length > 0) {
+    pushDeleteByInColumn(
+      db,
+      statements,
+      'shelf_guest_grants',
+      'shelf_key',
+      shelfRules.map((r) => r.shelfKey),
     );
-    for (let i = 0; i < rule.grants.length; i += 20) {
-      const chunk = rule.grants.slice(i, i + 20);
-      const valuesSql = chunk.map(() => '(?, ?, ?, ?)').join(', ');
-      const params: unknown[] = [];
-      for (const g of chunk) params.push(rule.shelfKey, g.discordUserId, g.label, g.createdAt);
-      statements.push(
-        db
-          .prepare(
-            `INSERT INTO shelf_guest_grants (shelf_key, discord_user_id, granted_label, created_at) VALUES ${valuesSql}`,
-          )
-          .bind(...params),
-      );
-    }
   }
+  pushMultiRowStatements(
+    db,
+    statements,
+    shelfRules,
+    28,
+    '(?, ?, ?)',
+    (valuesSql) =>
+      `INSERT INTO shelf_access_rules (shelf_key, access_mode, updated_at)
+       VALUES ${valuesSql}
+       ON CONFLICT(shelf_key) DO UPDATE SET
+         access_mode = excluded.access_mode, updated_at = excluded.updated_at`,
+    (rule, params) => params.push(rule.shelfKey, rule.mode, rule.updatedAt),
+  );
+  const flatShelfGrants = shelfRules.flatMap((rule) =>
+    rule.grants.map((g) => ({ shelfKey: rule.shelfKey, ...g })),
+  );
+  pushMultiRowStatements(
+    db,
+    statements,
+    flatShelfGrants,
+    20,
+    '(?, ?, ?, ?)',
+    (valuesSql) =>
+      `INSERT INTO shelf_guest_grants (shelf_key, discord_user_id, granted_label, created_at) VALUES ${valuesSql}`,
+    (g, params) => params.push(g.shelfKey, g.discordUserId, g.label, g.createdAt),
+  );
 
-  for (const rule of validBookAccess) {
-    if (mode === 'merge') {
-      statements.push(
-        db.prepare('DELETE FROM book_guest_grants WHERE book_id = ?').bind(rule.bookId),
-      );
-    }
-    statements.push(
-      db
-        .prepare(
-          `INSERT INTO book_access_rules (book_id, access_mode, updated_at)
-           VALUES (?, ?, ?)
-           ON CONFLICT(book_id) DO UPDATE SET
-             access_mode = excluded.access_mode, updated_at = excluded.updated_at`,
-        )
-        .bind(rule.bookId, rule.mode, rule.updatedAt),
+  // Book Access Rules (3 params -> 28 rows = 84) + grants (4 params -> 20 rows = 80)
+  if (mode === 'merge' && validBookAccess.length > 0) {
+    pushDeleteByInColumn(
+      db,
+      statements,
+      'book_guest_grants',
+      'book_id',
+      validBookAccess.map((r) => r.bookId),
     );
-    for (let i = 0; i < rule.grants.length; i += 20) {
-      const chunk = rule.grants.slice(i, i + 20);
-      const valuesSql = chunk.map(() => '(?, ?, ?, ?)').join(', ');
-      const params: unknown[] = [];
-      for (const g of chunk) params.push(rule.bookId, g.discordUserId, g.label, g.createdAt);
-      statements.push(
-        db
-          .prepare(
-            `INSERT INTO book_guest_grants (book_id, discord_user_id, granted_label, created_at) VALUES ${valuesSql}`,
-          )
-          .bind(...params),
-      );
-    }
   }
+  pushMultiRowStatements(
+    db,
+    statements,
+    validBookAccess,
+    28,
+    '(?, ?, ?)',
+    (valuesSql) =>
+      `INSERT INTO book_access_rules (book_id, access_mode, updated_at)
+       VALUES ${valuesSql}
+       ON CONFLICT(book_id) DO UPDATE SET
+         access_mode = excluded.access_mode, updated_at = excluded.updated_at`,
+    (rule, params) => params.push(rule.bookId, rule.mode, rule.updatedAt),
+  );
+  const flatBookGrants = validBookAccess.flatMap((rule) =>
+    rule.grants.map((g) => ({ bookId: rule.bookId, ...g })),
+  );
+  pushMultiRowStatements(
+    db,
+    statements,
+    flatBookGrants,
+    20,
+    '(?, ?, ?, ?)',
+    (valuesSql) =>
+      `INSERT INTO book_guest_grants (book_id, discord_user_id, granted_label, created_at) VALUES ${valuesSql}`,
+    (g, params) => params.push(g.bookId, g.discordUserId, g.label, g.createdAt),
+  );
 
-  for (const rule of validChapterAccess) {
-    if (mode === 'merge') {
-      statements.push(
-        db
-          .prepare('DELETE FROM chapter_guest_grants WHERE book_id = ? AND chapter_key = ?')
-          .bind(rule.bookId, rule.chapterKey),
-      );
-    }
-    statements.push(
-      db
-        .prepare(
-          `INSERT INTO chapter_access_rules (book_id, chapter_key, access_mode, updated_at)
-           VALUES (?, ?, 'restricted', ?)
-           ON CONFLICT(book_id, chapter_key) DO UPDATE SET updated_at = excluded.updated_at`,
-        )
-        .bind(rule.bookId, rule.chapterKey, rule.updatedAt),
+  // Chapter Access Rules (3 params + 'restricted' -> 28 rows = 84) + grants (5 params -> 16 rows = 80)
+  if (mode === 'merge' && validChapterAccess.length > 0) {
+    pushDeleteByPairColumns(
+      db,
+      statements,
+      'chapter_guest_grants',
+      'book_id',
+      'chapter_key',
+      validChapterAccess.map((r) => [r.bookId, r.chapterKey] as const),
     );
-    for (let i = 0; i < rule.grants.length; i += 15) {
-      const chunk = rule.grants.slice(i, i + 15);
-      const valuesSql = chunk.map(() => '(?, ?, ?, ?, ?)').join(', ');
-      const params: unknown[] = [];
-      for (const g of chunk) {
-        params.push(rule.bookId, rule.chapterKey, g.discordUserId, g.label, g.createdAt);
-      }
-      statements.push(
-        db
-          .prepare(
-            `INSERT INTO chapter_guest_grants (book_id, chapter_key, discord_user_id, granted_label, created_at) VALUES ${valuesSql}`,
-          )
-          .bind(...params),
+  }
+  pushMultiRowStatements(
+    db,
+    statements,
+    validChapterAccess,
+    28,
+    "(?, ?, 'restricted', ?)",
+    (valuesSql) =>
+      `INSERT INTO chapter_access_rules (book_id, chapter_key, access_mode, updated_at)
+       VALUES ${valuesSql}
+       ON CONFLICT(book_id, chapter_key) DO UPDATE SET updated_at = excluded.updated_at`,
+    (rule, params) => params.push(rule.bookId, rule.chapterKey, rule.updatedAt),
+  );
+  const flatChapterGrants = validChapterAccess.flatMap((rule) =>
+    rule.grants.map((g) => ({ bookId: rule.bookId, chapterKey: rule.chapterKey, ...g })),
+  );
+  pushMultiRowStatements(
+    db,
+    statements,
+    flatChapterGrants,
+    16,
+    '(?, ?, ?, ?, ?)',
+    (valuesSql) =>
+      `INSERT INTO chapter_guest_grants (book_id, chapter_key, discord_user_id, granted_label, created_at) VALUES ${valuesSql}`,
+    (g, params) => params.push(g.bookId, g.chapterKey, g.discordUserId, g.label, g.createdAt),
+  );
+
+  // QĐ-2 = 2A (D-047, Lỗi #1): chế độ replace PHẢI chạy nguyên tử trong đúng 1 lệnh db.batch()
+  if (mode === 'replace') {
+    if (statements.length > MAX_ATOMIC_REPLACE_STATEMENTS) {
+      throw new HttpError(
+        `Bản sao lưu vượt ngưỡng khôi phục nguyên tử chế độ Ghi đè toàn bộ (${statements.length} > ${MAX_ATOMIC_REPLACE_STATEMENTS} lệnh SQL). Không có dữ liệu nào bị thay đổi — hãy dùng chế độ Gộp (Merge) hoặc thu gọn bản sao lưu.`,
+        413,
       );
     }
+    if (statements.length > 0) {
+      await db.batch(statements);
+    }
+  } else {
+    await executeStatementsInBatches(db, statements);
   }
-
-  await executeStatementsInBatches(db, statements);
 
   return {
     ok: true,

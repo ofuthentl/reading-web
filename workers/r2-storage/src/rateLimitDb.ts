@@ -71,12 +71,12 @@ export async function consumeGuestRateToken(
   db: D1Database,
   discordUserId: string,
   options: GuestRateLimitOptions,
-): Promise<void> {
+): Promise<{ remainingTokens: number }> {
   await ensureDiscordAccessTable(db);
   const now = Date.now();
   const { cost, trackStrikes, tooFastMessage } = options;
 
-  const consumeRes = await db
+  const consumedRow = await db
     .prepare(
       `UPDATE discord_access
        SET rl_tokens = MIN(?, COALESCE(rl_tokens, ?) + MAX(0, ? - CASE WHEN rl_updated_at > 0 THEN rl_updated_at ELSE ? END) * ?) - ?,
@@ -84,7 +84,8 @@ export async function consumeGuestRateToken(
            rl_strikes = ${DECAYED_STRIKES_SQL},
            rl_last_strike_at = ${DECAYED_STRIKE_AT_SQL}
        WHERE discord_user_id = ?
-         AND MIN(?, COALESCE(rl_tokens, ?) + MAX(0, ? - CASE WHEN rl_updated_at > 0 THEN rl_updated_at ELSE ? END) * ?) >= ?`,
+         AND MIN(?, COALESCE(rl_tokens, ?) + MAX(0, ? - CASE WHEN rl_updated_at > 0 THEN rl_updated_at ELSE ? END) * ?) >= ?
+       RETURNING rl_tokens`,
     )
     .bind(
       BUCKET_CAPACITY,
@@ -103,10 +104,14 @@ export async function consumeGuestRateToken(
       BUCKET_REFILL_PER_MS,
       cost,
     )
-    .run();
+    .first<{ rl_tokens: number | null }>();
 
-  if ((consumeRes.meta?.changes ?? 0) === 1) {
-    return;
+  if (consumedRow) {
+    const remainingTokens =
+      typeof consumedRow.rl_tokens === 'number' && Number.isFinite(consumedRow.rl_tokens)
+        ? Math.max(0, Math.round(consumedRow.rl_tokens * 100) / 100)
+        : 0;
+    return { remainingTokens };
   }
 
   let remainingTokens = 0;
@@ -194,7 +199,11 @@ export async function consumeGuestRateToken(
     3,
     Math.ceil(Math.max(0.1, cost - Math.max(0, remainingTokens)) / BUCKET_REFILL_PER_MS / 1000),
   );
-  throw new HttpError(tooFastMessage(waitSec), 429, { 'Retry-After': String(waitSec) });
+  const clampedRemaining = Math.max(0, Math.round(remainingTokens * 100) / 100);
+  throw new HttpError(tooFastMessage(waitSec), 429, {
+    'Retry-After': String(waitSec),
+    'X-RateLimit-Remaining': String(clampedRemaining),
+  });
 }
 
 async function ensureLoginRateLimitTable(db: D1Database): Promise<void> {

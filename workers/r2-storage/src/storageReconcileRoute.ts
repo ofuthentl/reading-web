@@ -3,11 +3,11 @@ import type { Env } from './booksDb';
 
 export const ORPHAN_SAFE_AGE_MS = 24 * 60 * 60 * 1000; // 24 giờ bảo vệ file đang upload
 export const MAX_R2_LIST_PAGES_PER_REQUEST = 15; // Giữ chặt dưới trần 50 subrequest Free Tier
-export const MAX_CLEANUP_KEYS_PER_REQUEST = 500;
+export const MAX_CLEANUP_KEYS_PER_REQUEST = 200;
 const DEFAULT_R2_PAGE_LIMIT = 1000;
 const MAX_RETURNED_ORPHANS = 500;
 const MAX_MISSING_SAMPLE = 20;
-const MAX_HEAD_FALLBACK_KEYS = 15;
+const CLEANUP_HEAD_CONCURRENCY = 10;
 
 export type StorageObjectKind = 'book' | 'cover' | 'guest-pack' | 'other';
 
@@ -129,21 +129,37 @@ interface D1StorageInventory {
   totalBytes: number;
 }
 
+function isMissingGuestPacksTableError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return msg.includes('no such table') && msg.includes('book_guest_packs');
+}
+
 async function loadD1StorageInventory(db: D1Database): Promise<D1StorageInventory> {
-  const [booksRes, packsRes] = await Promise.all([
-    db
-      .prepare('SELECT file_key, file_size, cover_key, cover_size FROM books')
-      .all<{
-        file_key: string;
-        file_size: number;
-        cover_key: string | null;
-        cover_size: number;
-      }>(),
-    db
-      .prepare('SELECT pack_key, pack_size FROM book_guest_packs')
-      .all<{ pack_key: string; pack_size: number }>()
-      .catch(() => ({ results: [] as Array<{ pack_key: string; pack_size: number }> })),
-  ]);
+  const booksPromise = db
+    .prepare('SELECT file_key, file_size, cover_key, cover_size FROM books')
+    .all<{
+      file_key: string;
+      file_size: number;
+      cover_key: string | null;
+      cover_size: number;
+    }>();
+
+  // Fail-closed tuyệt đối (Lỗi #2): chỉ coi rỗng nếu đúng bảng book_guest_packs chưa từng tạo;
+  // mọi lỗi D1 tạm thời khác phải trả 503 để không bao giờ đánh dấu nhầm guest-packs/*.pack là file rác!
+  const packsPromise = db
+    .prepare('SELECT pack_key, pack_size FROM book_guest_packs')
+    .all<{ pack_key: string; pack_size: number }>()
+    .catch((err) => {
+      if (isMissingGuestPacksTableError(err)) {
+        return { results: [] as Array<{ pack_key: string; pack_size: number }> };
+      }
+      throw new HttpError(
+        'Không thể đọc danh sách gói đọc khách (book_guest_packs) từ D1 để đối soát an toàn. Vui lòng thử lại sau.',
+        503,
+      );
+    });
+
+  const [booksRes, packsRes] = await Promise.all([booksPromise, packsPromise]);
 
   const referencedKeys = new Set<string>();
   let fileBytes = 0;
@@ -241,21 +257,25 @@ export async function reconcileR2Storage(env: Env, url: URL, nowMs = Date.now())
 
   const classified = classifyStorageOrphans(scan.objects, d1.referencedKeys, nowMs);
 
-  let missingInR2Count = 0;
+  const partialScan = Boolean(rawCursor || scan.truncated);
+  let missingInR2Count: number | null = partialScan ? null : 0;
   const missingInR2Sample: string[] = [];
-  if (!rawCursor && !scan.truncated) {
+  if (!partialScan) {
+    let missingCount = 0;
     for (const key of d1.referencedKeys) {
       if (!classified.seenR2Keys.has(key)) {
-        missingInR2Count += 1;
+        missingCount += 1;
         if (missingInR2Sample.length < MAX_MISSING_SAMPLE) {
           missingInR2Sample.push(key);
         }
       }
     }
+    missingInR2Count = missingCount;
   }
 
   return {
     generatedAt: nowMs,
+    partialScan,
     truncated: scan.truncated,
     nextCursor: scan.nextCursor,
     scannedPages: scan.scannedPages,
@@ -280,7 +300,7 @@ export async function reconcileR2Storage(env: Env, url: URL, nowMs = Date.now())
       recentOrphanCount: classified.recentOrphanCount,
       recentOrphanBytes: classified.recentOrphanBytes,
     },
-    diffBytes: classified.r2TotalBytes - d1.totalBytes,
+    diffBytes: partialScan ? null : classified.r2TotalBytes - d1.totalBytes,
     missingInR2Count,
     missingInR2Sample,
     orphansTruncated: classified.orphans.length > MAX_RETURNED_ORPHANS,
@@ -314,40 +334,8 @@ export async function cleanupOrphanR2Storage(env: Env, rawBody: unknown, nowMs =
     );
   }
 
-  // Luôn đối chiếu trực tiếp với D1 + tuổi tệp thực tế trên R2 (tuyệt đối không tin dữ liệu client)
-  const [d1, scan] = await Promise.all([
-    loadD1StorageInventory(env.DB),
-    scanR2ObjectsPaginated(env.BOOKS_BUCKET, {
-      limit: DEFAULT_R2_PAGE_LIMIT,
-      maxPages: MAX_R2_LIST_PAGES_PER_REQUEST,
-    }),
-  ]);
-
-  const r2Map = new Map<string, R2ObjectSummary>();
-  for (const obj of scan.objects) {
-    r2Map.set(obj.key, obj);
-  }
-
-  // Nếu kho R2 bị phân trang (> 15.000 object), chỉ fallback head() tối đa 15 key để giữ chặt < 50 subrequest
-  if (scan.truncated) {
-    const missingFromFirstScan = requestedKeys
-      .filter((key) => !d1.referencedKeys.has(key) && !r2Map.has(key))
-      .slice(0, MAX_HEAD_FALLBACK_KEYS);
-    for (const key of missingFromFirstScan) {
-      const head = await env.BOOKS_BUCKET.head(key).catch(() => null);
-      if (head) {
-        const uploadedMs =
-          head.uploaded instanceof Date
-            ? head.uploaded.getTime()
-            : Number(new Date(head.uploaded as unknown as string | number).getTime());
-        r2Map.set(key, {
-          key: head.key,
-          size: Number(head.size) || 0,
-          uploadedMs: Number.isFinite(uploadedMs) ? uploadedMs : nowMs,
-        });
-      }
-    }
-  }
+  // Luôn đối chiếu trực tiếp với D1 (fail-closed) + xác minh từng key trực tiếp bằng BOOKS_BUCKET.head() (Lỗi #35)
+  const d1 = await loadD1StorageInventory(env.DB);
 
   const safeKeysToDelete: string[] = [];
   let reclaimedBytes = 0;
@@ -355,23 +343,40 @@ export async function cleanupOrphanR2Storage(env: Env, rawBody: unknown, nowMs =
   let skippedRecentCount = 0;
   let skippedNotFoundCount = 0;
 
+  const unreferencedKeys: string[] = [];
   for (const key of requestedKeys) {
     if (d1.referencedKeys.has(key)) {
       skippedActiveCount += 1;
-      continue;
+    } else {
+      unreferencedKeys.push(key);
     }
-    const obj = r2Map.get(key);
-    if (!obj) {
-      skippedNotFoundCount += 1;
-      continue;
+  }
+
+  const cutoffMs = nowMs - ORPHAN_SAFE_AGE_MS;
+  for (let i = 0; i < unreferencedKeys.length; i += CLEANUP_HEAD_CONCURRENCY) {
+    const batch = unreferencedKeys.slice(i, i + CLEANUP_HEAD_CONCURRENCY);
+    const heads = await Promise.all(
+      batch.map((key) => env.BOOKS_BUCKET.head(key).catch(() => null)),
+    );
+    for (let j = 0; j < batch.length; j += 1) {
+      const key = batch[j];
+      const head = heads[j];
+      if (!head) {
+        skippedNotFoundCount += 1;
+        continue;
+      }
+      const uploadedMs =
+        head.uploaded instanceof Date
+          ? head.uploaded.getTime()
+          : Number(new Date(head.uploaded as unknown as string | number).getTime());
+      const safeUploadedMs = Number.isFinite(uploadedMs) && uploadedMs > 0 ? uploadedMs : nowMs;
+      if (!(safeUploadedMs < cutoffMs)) {
+        skippedRecentCount += 1;
+        continue;
+      }
+      safeKeysToDelete.push(key);
+      reclaimedBytes += Math.max(0, Math.floor(Number(head.size) || 0));
     }
-    const ageMs = Math.max(0, nowMs - obj.uploadedMs);
-    if (ageMs <= ORPHAN_SAFE_AGE_MS) {
-      skippedRecentCount += 1;
-      continue;
-    }
-    safeKeysToDelete.push(key);
-    reclaimedBytes += Math.max(0, Math.floor(obj.size));
   }
 
   if (safeKeysToDelete.length > 0) {

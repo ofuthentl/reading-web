@@ -6,13 +6,19 @@ import {
 import { ensureShelfAccessTables, toShelfAccessKey } from './shelfAccessDb';
 
 const MAX_LEGACY_PACK_MEDIA_CACHE = 32;
-const MAX_LEGACY_SCAN_CHAPTERS = 250;
-const MAX_LEGACY_SCAN_DECOMPRESSED_CHARS = 3_500_000;
+export const MAX_LEGACY_SCAN_CHAPTERS = 2000;
 
-// Bộ nhớ đệm LRU + single-flight theo isolate cho gói guest-pack cũ chưa có trường `media.ch`
-// Khoá cache gắn kèm tập chương khoá thực tế để chỉ giải nén chương đang mở và không lệch quyền giữa 2 khách
-const legacyPackUnlockedMediaCache = new Map<string, Set<number>>();
-const inFlightLegacyPackMap = new Map<string, Promise<Set<number>>>();
+interface LegacyPackScanState {
+  unlockedMedia: Set<number>;
+  nextChapterIndex: number;
+  scannedOpenChapters: number;
+  fullyScanned: boolean;
+}
+
+// Bộ nhớ đệm LRU tăng dần theo isolate cho gói guest-pack cũ chưa có trường `media.ch` (Lỗi #50)
+// Hỗ trợ sách dài tới 2.000 chương và dừng sớm ngay khi gặp chương mở đầu tiên chứa `mediaIndex`.
+const legacyPackScanCache = new Map<string, LegacyPackScanState>();
+const inFlightLegacyPackMap = new Map<string, Promise<boolean>>();
 
 export interface GuestBookBatchResult {
   fileKey: string | null;
@@ -162,90 +168,103 @@ export async function loadGuestBookAccessAndPackBatch(
   };
 }
 
-async function buildLegacyUnlockedMediaSet(
+function getOrInitLegacyScanState(cacheKey: string): LegacyPackScanState {
+  const existing = legacyPackScanCache.get(cacheKey);
+  if (existing) {
+    legacyPackScanCache.delete(cacheKey);
+    legacyPackScanCache.set(cacheKey, existing);
+    return existing;
+  }
+  if (legacyPackScanCache.size >= MAX_LEGACY_PACK_MEDIA_CACHE) {
+    const oldestKey = legacyPackScanCache.keys().next().value;
+    if (oldestKey !== undefined) legacyPackScanCache.delete(oldestKey);
+  }
+  const fresh: LegacyPackScanState = {
+    unlockedMedia: new Set<number>(),
+    nextChapterIndex: 0,
+    scannedOpenChapters: 0,
+    fullyScanned: false,
+  };
+  legacyPackScanCache.set(cacheKey, fresh);
+  return fresh;
+}
+
+export async function scanMediaUnlockedLegacy(
   bucket: R2Bucket,
   packKey: string,
   cacheKey: string,
   chapters: readonly { id: string; offset: number; length: number }[],
+  targetMediaIndex: number,
   lockedChapterKeys: ReadonlySet<string>,
-): Promise<Set<number>> {
-  const packObj = await bucket.get(packKey);
-  if (!packObj) throw new HttpError('Không tìm thấy gói chương trên kho lưu trữ.', 404);
-  const packBytes = new Uint8Array(await packObj.arrayBuffer());
+): Promise<boolean> {
+  const state = getOrInitLegacyScanState(cacheKey);
+  if (state.unlockedMedia.has(targetMediaIndex)) return true;
+  if (state.fullyScanned) return false;
 
-  const unlockedMedia = new Set<number>();
-  let scannedChapters = 0;
-  let scannedChars = 0;
+  const prevInFlight = inFlightLegacyPackMap.get(cacheKey);
+  if (prevInFlight) {
+    await prevInFlight.catch(() => false);
+    if (state.unlockedMedia.has(targetMediaIndex)) return true;
+    if (state.fullyScanned) return false;
+  }
 
-  for (const chMeta of chapters) {
-    const canonicalKey = toCanonicalChapterKey(chMeta.id);
-    // Bỏ qua giải nén các chương đang khoá để tiết kiệm CPU Free Tier
-    if (canonicalKey && lockedChapterKeys.has(canonicalKey)) continue;
-    if (scannedChapters >= MAX_LEGACY_SCAN_CHAPTERS) break;
-    if (
-      chMeta.offset < 0 ||
-      chMeta.length <= 0 ||
-      chMeta.offset + chMeta.length > packBytes.byteLength
-    ) {
-      continue;
-    }
+  const runScan = async (): Promise<boolean> => {
+    const packObj = await bucket.get(packKey);
+    if (!packObj) throw new HttpError('Không tìm thấy gói chương trên kho lưu trữ.', 404);
+    const packBytes = new Uint8Array(await packObj.arrayBuffer());
 
-    const slice = packBytes.subarray(chMeta.offset, chMeta.offset + chMeta.length);
-    const stream = new Blob([slice]).stream().pipeThrough(new DecompressionStream('gzip'));
-    const jsonStr = await new Response(stream).text();
-    scannedChapters += 1;
-    scannedChars += jsonStr.length;
+    while (state.nextChapterIndex < chapters.length) {
+      const chMeta = chapters[state.nextChapterIndex];
+      state.nextChapterIndex += 1;
 
-    // Đường nhanh: chỉ JSON.parse các chương thực sự có khối ảnh minh hoạ
-    if (jsonStr.includes('"mediaIndex"')) {
-      const parsed = JSON.parse(jsonStr) as {
-        blocks?: Array<{ kind?: string; mediaIndex?: number }>;
-      };
-      for (const block of parsed.blocks || []) {
-        if (block.kind === 'img' && typeof block.mediaIndex === 'number') {
-          unlockedMedia.add(block.mediaIndex);
+      const canonicalKey = toCanonicalChapterKey(chMeta.id);
+      if (canonicalKey && lockedChapterKeys.has(canonicalKey)) continue;
+      if (state.scannedOpenChapters >= MAX_LEGACY_SCAN_CHAPTERS) {
+        state.fullyScanned = true;
+        break;
+      }
+      if (
+        chMeta.offset < 0 ||
+        chMeta.length <= 0 ||
+        chMeta.offset + chMeta.length > packBytes.byteLength
+      ) {
+        continue;
+      }
+
+      const slice = packBytes.subarray(chMeta.offset, chMeta.offset + chMeta.length);
+      const stream = new Blob([slice]).stream().pipeThrough(new DecompressionStream('gzip'));
+      const jsonStr = await new Response(stream).text();
+      state.scannedOpenChapters += 1;
+
+      if (jsonStr.includes('"mediaIndex"')) {
+        const parsed = JSON.parse(jsonStr) as {
+          blocks?: Array<{ kind?: string; mediaIndex?: number }>;
+        };
+        for (const block of parsed.blocks || []) {
+          if (block.kind === 'img' && typeof block.mediaIndex === 'number') {
+            state.unlockedMedia.add(block.mediaIndex);
+          }
+        }
+        // Dừng sớm ngay khi tìm thấy chương mở đầu tiên chứa mediaIndex mục tiêu (Lỗi #50)
+        if (state.unlockedMedia.has(targetMediaIndex)) {
+          if (state.nextChapterIndex >= chapters.length) {
+            state.fullyScanned = true;
+          }
+          return true;
         }
       }
     }
 
-    if (scannedChars >= MAX_LEGACY_SCAN_DECOMPRESSED_CHARS) break;
-  }
+    if (state.nextChapterIndex >= chapters.length) {
+      state.fullyScanned = true;
+    }
+    return state.unlockedMedia.has(targetMediaIndex);
+  };
 
-  if (legacyPackUnlockedMediaCache.size >= MAX_LEGACY_PACK_MEDIA_CACHE) {
-    const oldestKey = legacyPackUnlockedMediaCache.keys().next().value;
-    if (oldestKey !== undefined) legacyPackUnlockedMediaCache.delete(oldestKey);
-  }
-  legacyPackUnlockedMediaCache.set(cacheKey, unlockedMedia);
-  return unlockedMedia;
-}
-
-async function getOrBuildLegacyUnlockedMediaSet(
-  bucket: R2Bucket,
-  packKey: string,
-  chapters: readonly { id: string; offset: number; length: number }[],
-  lockedChapterKeys: ReadonlySet<string>,
-  effectiveLockedKeys: readonly string[],
-): Promise<Set<number>> {
-  const cacheKey = `${packKey}\0${effectiveLockedKeys.join('\0')}`;
-  const cached = legacyPackUnlockedMediaCache.get(cacheKey);
-  if (cached) {
-    // Làm mới vị trí LRU
-    legacyPackUnlockedMediaCache.delete(cacheKey);
-    legacyPackUnlockedMediaCache.set(cacheKey, cached);
-    return cached;
-  }
-
-  const inFlight = inFlightLegacyPackMap.get(cacheKey);
-  if (inFlight) return inFlight;
-
-  const task = buildLegacyUnlockedMediaSet(
-    bucket,
-    packKey,
-    cacheKey,
-    chapters,
-    lockedChapterKeys,
-  ).finally(() => {
-    inFlightLegacyPackMap.delete(cacheKey);
+  const task = runScan().finally(() => {
+    if (inFlightLegacyPackMap.get(cacheKey) === task) {
+      inFlightLegacyPackMap.delete(cacheKey);
+    }
   });
   inFlightLegacyPackMap.set(cacheKey, task);
   return task;
@@ -254,7 +273,7 @@ async function getOrBuildLegacyUnlockedMediaSet(
 /**
  * Kiểm tra quyền truy cập ảnh minh hoạ trong sách có chương bị khoá (QĐ-3A):
  * - Gói mới có `media.ch`: kiểm tra tức thì O(1), 0 lượt đọc R2.
- * - Gói cũ chưa có `media.ch`: single-flight + LRU theo `(packKey, lockedKeys)`, chỉ giải nén chương mở trong ngưỡng an toàn.
+ * - Gói cũ chưa có `media.ch`: quét tăng dần + dừng sớm (hỗ trợ sách dài tới 2.000 chương) + LRU theo `(packKey, lockedKeys)`.
  */
 export async function assertGuestMediaInUnlockedChaptersFast(
   bucket: R2Bucket,
@@ -290,14 +309,16 @@ export async function assertGuestMediaInUnlockedChaptersFast(
   }
 
   const effectiveLockedKeys = Array.from(effectiveLockedSet).sort();
-  const unlockedMedia = await getOrBuildLegacyUnlockedMediaSet(
+  const cacheKey = `${packKey}\0${effectiveLockedKeys.join('\0')}`;
+  const isUnlocked = await scanMediaUnlockedLegacy(
     bucket,
     packKey,
+    cacheKey,
     chapters,
+    mediaIndex,
     lockedChapterKeys,
-    effectiveLockedKeys,
   );
-  if (unlockedMedia.has(mediaIndex)) {
+  if (isUnlocked) {
     return;
   }
 

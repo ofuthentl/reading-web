@@ -7,7 +7,6 @@ import {
   MAX_SINGLE_FILE_BYTES,
   assertQuota,
   getLimitBytes,
-  getStorageStats,
   isValidId,
 } from './booksDb';
 
@@ -61,13 +60,16 @@ export async function handleBookFileReplace(request: Request, env: Env, bookId: 
   }
 
   let actualPrev: { file_key: string; file_size: number } | null = null;
+  let stalePackKey: string | null = null;
   let updatedFileKey: string | null = null;
   let postBooksSum: { used_bytes?: number; book_count?: number } | undefined;
   let postPacksSum: { pack_bytes?: number } | undefined;
 
   try {
-    const [prevRes, updateRes, booksAfterRes, packsAfterRes] = await env.DB.batch([
+    // Lỗi #5: gộp đọc stalePackKey + UPDATE books.file_key + DELETE có điều kiện book_guest_packs vào 1 db.batch nguyên tử
+    const [prevRes, prevPackRes, updateRes, , booksAfterRes, packsAfterRes] = await env.DB.batch([
       env.DB.prepare('SELECT file_key, file_size FROM books WHERE id = ?').bind(bookId),
+      env.DB.prepare('SELECT pack_key FROM book_guest_packs WHERE book_id = ?').bind(bookId),
       env.DB.prepare(
         `UPDATE books
          SET file_key = ?, file_type = ?, file_size = ?
@@ -81,12 +83,19 @@ export async function handleBookFileReplace(request: Request, env: Env, bookId: 
          RETURNING file_key`,
       ).bind(newFileKey, fileType, putResult.size, bookId, putResult.size, limitBytes),
       env.DB.prepare(
+        `DELETE FROM book_guest_packs
+         WHERE book_id = ?
+           AND EXISTS (SELECT 1 FROM books WHERE id = ? AND file_key = ?)`,
+      ).bind(bookId, bookId, newFileKey),
+      env.DB.prepare(
         'SELECT COALESCE(SUM(file_size + cover_size), 0) AS used_bytes, COUNT(*) AS book_count FROM books',
       ),
       env.DB.prepare('SELECT COALESCE(SUM(pack_size), 0) AS pack_bytes FROM book_guest_packs'),
     ]);
     actualPrev =
       (prevRes.results?.[0] as { file_key: string; file_size: number } | undefined) ?? null;
+    stalePackKey =
+      (prevPackRes.results?.[0] as { pack_key?: string } | undefined)?.pack_key ?? null;
     updatedFileKey =
       (updateRes.results?.[0] as { file_key?: string } | undefined)?.file_key ?? null;
     postBooksSum = booksAfterRes.results?.[0] as
@@ -124,22 +133,7 @@ export async function handleBookFileReplace(request: Request, env: Env, bookId: 
     throw new HttpError('Không thể cập nhật tệp sách trong cơ sở dữ liệu.', 500);
   }
 
-  // Chỉ xoá tệp R2 cũ & gói guest-pack cũ (vì byte-offset ảnh trỏ vào tệp cũ) sau khi D1 commit thành công
-  let stalePackKey: string | null = null;
-  try {
-    const stalePackRow = await env.DB.prepare(
-      'SELECT pack_key FROM book_guest_packs WHERE book_id = ?',
-    )
-      .bind(bookId)
-      .first<{ pack_key: string }>();
-    if (stalePackRow?.pack_key) {
-      stalePackKey = stalePackRow.pack_key;
-      await env.DB.prepare('DELETE FROM book_guest_packs WHERE book_id = ?').bind(bookId).run();
-    }
-  } catch {
-    stalePackKey = null;
-  }
-
+  // Sau khi D1 commit nguyên tử (đã đổi file_key & xoá bản ghi book_guest_packs), mới xoá tệp cũ và gói cũ trên R2
   const keysToDelete = [
     actualPrev?.file_key && actualPrev.file_key !== newFileKey ? actualPrev.file_key : null,
     stalePackKey,
@@ -148,14 +142,12 @@ export async function handleBookFileReplace(request: Request, env: Env, bookId: 
     await env.BOOKS_BUCKET.delete(keysToDelete).catch(() => undefined);
   }
 
-  const storage = stalePackKey
-    ? await getStorageStats(env)
-    : {
-        usedBytes: usedBytesAfterUpdate,
-        limitBytes,
-        remainingBytes: Math.max(0, limitBytes - usedBytesAfterUpdate),
-        bookCount: Number(postBooksSum?.book_count ?? 0),
-      };
+  const storage = {
+    usedBytes: usedBytesAfterUpdate,
+    limitBytes,
+    remainingBytes: Math.max(0, limitBytes - usedBytesAfterUpdate),
+    bookCount: Number(postBooksSum?.book_count ?? 0),
+  };
 
   const updatedBook: BookRow & { guest_ready: boolean } = {
     ...existing,

@@ -87,7 +87,7 @@ function applyCors(headers: Headers, origin: string | null) {
   );
   headers.set(
     'Access-Control-Expose-Headers',
-    'Content-Length, Content-Range, Accept-Ranges, ETag, X-Guest-Iv, X-Guest-Nonce, X-Guest-Mime, Retry-After',
+    'Content-Length, Content-Range, Accept-Ranges, ETag, X-Guest-Iv, X-Guest-Nonce, X-Guest-Mime, Retry-After, X-RateLimit-Remaining',
   );
   headers.set('Access-Control-Max-Age', '86400');
   const existingVary = headers.get('Vary');
