@@ -142,7 +142,13 @@ export function AdminR2ReconcileCard({
     }
   };
 
-  const diffSign = report && report.diffBytes > 0 ? '+' : report && report.diffBytes < 0 ? '-' : '';
+  const isPartialScan = Boolean(
+    report && (report.partialScan || report.truncated || report.diffBytes === null),
+  );
+  const diffValue = report && typeof report.diffBytes === 'number' ? report.diffBytes : null;
+  const diffSign = diffValue !== null && diffValue > 0 ? '+' : diffValue !== null && diffValue < 0 ? '-' : '';
+  const missingInR2Count =
+    report && typeof report.missingInR2Count === 'number' ? report.missingInR2Count : null;
 
   return (
     <section
@@ -219,15 +225,23 @@ export function AdminR2ReconcileCard({
             </div>
 
             <div className="rounded-xl border border-line bg-canvas p-3">
-              <p className="text-[11px] text-ink-muted">Chênh lệch R2 − D1</p>
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <p className="text-[11px] text-ink-muted">Chênh lệch R2 − D1</p>
+                {isPartialScan && (
+                  <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                    Quét từng phần (còn trang kế)
+                  </span>
+                )}
+              </div>
               <p className="mt-1 font-display text-lg font-semibold tabular-nums text-ink">
-                {diffSign}
-                {formatBytes(Math.abs(report.diffBytes))}
+                {isPartialScan || diffValue === null ? '—' : `${diffSign}${formatBytes(Math.abs(diffValue))}`}
               </p>
               <p className="text-[11px] text-ink-faint">
-                {report.missingInR2Count > 0
-                  ? `Thiếu ${report.missingInR2Count} khoá D1 trên R2`
-                  : 'Đủ tệp D1 trên R2'}
+                {isPartialScan || missingInR2Count === null
+                  ? 'Cần quét đủ toàn kho để đối chiếu'
+                  : missingInR2Count > 0
+                    ? `Thiếu ${missingInR2Count} khoá D1 trên R2`
+                    : 'Đủ tệp D1 trên R2'}
               </p>
             </div>
 
@@ -263,17 +277,17 @@ export function AdminR2ReconcileCard({
             </div>
           )}
 
-          {report.missingInR2Count > 0 && (
+          {!isPartialScan && missingInR2Count !== null && missingInR2Count > 0 && (
             <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-800 dark:text-rose-200">
               <p className="inline-flex items-center gap-1.5 font-semibold">
                 <AlertTriangle className="h-3.5 w-3.5" />
                 <span>
-                  Phát hiện {report.missingInR2Count} khoá trong D1 không tồn tại trên R2:
+                  Phát hiện {missingInR2Count} khoá trong D1 không tồn tại trên R2:
                 </span>
               </p>
               <p className="mt-1 break-all font-mono text-[11px] opacity-90">
                 {report.missingInR2Sample.slice(0, 5).join(', ')}
-                {report.missingInR2Count > 5 ? ' …' : ''}
+                {missingInR2Count > 5 ? ' …' : ''}
               </p>
             </div>
           )}

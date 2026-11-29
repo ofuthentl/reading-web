@@ -112,3 +112,84 @@ export async function saveAdminBookAccessConfig(
   }
   return { summary: data.summary ?? null };
 }
+
+export interface AccessMemberMeta {
+  discordUserId: string;
+  label: string | null;
+}
+
+export interface ChapterDraftMapEntry {
+  locked: boolean;
+  allowedMap: Map<string, AccessMemberMeta>;
+}
+
+export function buildMemberMetaMap(
+  users: readonly { discordUserId: string; discordUsername?: string | null; label?: string | null }[],
+): Map<string, AccessMemberMeta> {
+  const map = new Map<string, AccessMemberMeta>();
+  for (const u of users) {
+    map.set(u.discordUserId, {
+      discordUserId: u.discordUserId,
+      label: u.discordUsername || u.label || null,
+    });
+  }
+  return map;
+}
+
+export function toggleChapterDraftLock(
+  prev: Map<string, ChapterDraftMapEntry>,
+  chapterKey: string,
+): Map<string, ChapterDraftMapEntry> {
+  const next = new Map(prev);
+  const cur = next.get(chapterKey) ?? { locked: false, allowedMap: new Map() };
+  next.set(chapterKey, { ...cur, locked: !cur.locked });
+  return next;
+}
+
+export function lockChapterDraftsFromIndex(
+  prev: Map<string, ChapterDraftMapEntry>,
+  chapters: readonly Pick<AdminBookChapterAccessItem, 'chapterKey'>[],
+  startIdx: number,
+): Map<string, ChapterDraftMapEntry> {
+  const next = new Map(prev);
+  for (let i = startIdx; i < chapters.length; i += 1) {
+    const k = chapters[i].chapterKey;
+    const cur = next.get(k) ?? { locked: false, allowedMap: new Map() };
+    next.set(k, { ...cur, locked: true });
+  }
+  return next;
+}
+
+export function unlockAllChapterDrafts(
+  prev: Map<string, ChapterDraftMapEntry>,
+): Map<string, ChapterDraftMapEntry> {
+  const next = new Map(prev);
+  for (const [k, cur] of next.entries()) next.set(k, { ...cur, locked: false });
+  return next;
+}
+
+export function toggleChapterDraftMember(
+  prev: Map<string, ChapterDraftMapEntry>,
+  chapterKey: string,
+  discordUserId: string,
+  label: string | null,
+): Map<string, ChapterDraftMapEntry> {
+  const next = new Map(prev);
+  const cur = next.get(chapterKey) ?? { locked: true, allowedMap: new Map() };
+  const allowedMap = new Map(cur.allowedMap);
+  if (allowedMap.has(discordUserId)) allowedMap.delete(discordUserId);
+  else allowedMap.set(discordUserId, { discordUserId, label });
+  next.set(chapterKey, { locked: true, allowedMap });
+  return next;
+}
+
+export function applyMembersToLockedChapterDrafts(
+  prev: Map<string, ChapterDraftMapEntry>,
+  sourceMap: ReadonlyMap<string, AccessMemberMeta>,
+): Map<string, ChapterDraftMapEntry> {
+  const next = new Map(prev);
+  for (const [k, cur] of next.entries()) {
+    if (cur.locked) next.set(k, { locked: true, allowedMap: new Map(sourceMap) });
+  }
+  return next;
+}

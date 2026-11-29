@@ -113,14 +113,16 @@ export function useLibraryDataStore({
   const handleBooksBatchUpdated = useCallback(
     (updatedBooks: Book[], nextStorage?: StorageStats) => {
       const byId = new Map(updatedBooks.map((item) => [item.id, item]));
-      setBooks((prev) =>
-        sortBooksByTitle(
+      setBooks((prev) => {
+        const next = sortBooksByTitle(
           prev.map((item) => {
             const incoming = byId.get(item.id);
             return incoming ? mergeBookPreservingFlags(item, incoming) : item;
           }),
-        ),
-      );
+        );
+        booksRef.current = next;
+        return next;
+      });
       if (nextStorage) setStorage(nextStorage);
     },
     [],
@@ -231,7 +233,11 @@ export function useLibraryDataStore({
   });
 
   const handleBookUploaded = useCallback((book: Book, nextStorage: StorageStats) => {
-    setBooks((prev) => sortBooksByTitle([...prev.filter((item) => item.id !== book.id), book]));
+    setBooks((prev) => {
+      const next = sortBooksByTitle([...prev.filter((item) => item.id !== book.id), book]);
+      booksRef.current = next;
+      return next;
+    });
     setStorage((prev) => mergeUploadStorageStats(prev, nextStorage));
   }, []);
 
@@ -240,30 +246,36 @@ export function useLibraryDataStore({
   }, []);
 
   const handleBookUpdated = useCallback((updatedBook: Book, nextStorage?: StorageStats) => {
-    const nextBooks = sortBooksByTitle(
-      booksRef.current.map((item) =>
-        item.id === updatedBook.id ? mergeBookPreservingFlags(item, updatedBook) : item,
-      ),
-    );
-    const aliveShelfKeys = getAliveShelfKeys(nextBooks);
-    setBooks(nextBooks);
+    setBooks((prev) => {
+      const next = sortBooksByTitle(
+        prev.map((item) =>
+          item.id === updatedBook.id ? mergeBookPreservingFlags(item, updatedBook) : item,
+        ),
+      );
+      booksRef.current = next;
+      return next;
+    });
     setShelfPrefs((prev) =>
       pruneOrphanShelfPrefs(
         pruneMovedBooksFromShelfCovers(prev, new Set([updatedBook.id]), updatedBook.shelf),
-        aliveShelfKeys,
+        getAliveShelfKeys(booksRef.current),
       ),
     );
-    setShelfRatings((prev) => pruneOrphanShelfRatings(prev, nextBooks));
-    setShelfRelations((prev) => pruneOrphanShelfRelations(prev, nextBooks));
-    setPlanToReadShelfKeys((prev) => pruneOrphanPlanToReadShelves(prev, aliveShelfKeys));
-    setCollections((prev) => pruneOrphanCollectionShelves(prev, aliveShelfKeys));
+    setShelfRatings((prev) => pruneOrphanShelfRatings(prev, booksRef.current));
+    setShelfRelations((prev) => pruneOrphanShelfRelations(prev, booksRef.current));
+    setPlanToReadShelfKeys((prev) =>
+      pruneOrphanPlanToReadShelves(prev, getAliveShelfKeys(booksRef.current)),
+    );
+    setCollections((prev) => pruneOrphanCollectionShelves(prev, getAliveShelfKeys(booksRef.current)));
     if (nextStorage) setStorage(nextStorage);
   }, []);
 
   const handleBookPackSynced = useCallback((bookId: string, nextStorage?: StorageStats) => {
-    setBooks((prev) =>
-      prev.map((item) => (item.id === bookId ? { ...item, guest_ready: true } : item)),
-    );
+    setBooks((prev) => {
+      const next = prev.map((item) => (item.id === bookId ? { ...item, guest_ready: true } : item));
+      booksRef.current = next;
+      return next;
+    });
     if (nextStorage) setStorage(nextStorage);
   }, []);
 
@@ -271,13 +283,15 @@ export function useLibraryDataStore({
     (oldName: string, newName: string) => {
       const oldKey = toShelfPrefKey(oldName);
       const newKey = toShelfPrefKey(newName);
-      setBooks((prev) =>
-        prev.map((item) =>
+      setBooks((prev) => {
+        const next = prev.map((item) =>
           toShelfPrefKey(item.shelf || 'Kho chưa phân loại') === oldKey
             ? { ...item, shelf: newName }
             : item,
-        ),
-      );
+        );
+        booksRef.current = next;
+        return next;
+      });
       setShelfPrefs((prev) => renameShelfPrefs(prev, oldName, newName));
       syncRenamedGuestFavorite(oldName, newName);
       if (oldKey && newKey && oldKey !== newKey) {
@@ -378,41 +392,49 @@ export function useLibraryDataStore({
 
   const handleBooksShelfMoved = useCallback((bookIds: string[], targetShelf: string) => {
     const idSet = new Set(bookIds);
-    const updatedBooks = booksRef.current.map((item) =>
-      idSet.has(item.id) ? { ...item, shelf: targetShelf } : item,
-    );
-    const aliveShelfKeys = getAliveShelfKeys(updatedBooks);
-    setBooks(updatedBooks);
+    setBooks((prev) => {
+      const next = prev.map((item) =>
+        idSet.has(item.id) ? { ...item, shelf: targetShelf } : item,
+      );
+      booksRef.current = next;
+      return next;
+    });
     setShelfPrefs((prev) =>
       pruneOrphanShelfPrefs(
         pruneMovedBooksFromShelfCovers(prev, idSet, targetShelf),
-        aliveShelfKeys,
+        getAliveShelfKeys(booksRef.current),
       ),
     );
-    setShelfRatings((prev) => pruneOrphanShelfRatings(prev, updatedBooks));
-    setShelfRelations((prev) => pruneOrphanShelfRelations(prev, updatedBooks));
-    setPlanToReadShelfKeys((prev) => pruneOrphanPlanToReadShelves(prev, aliveShelfKeys));
-    setCollections((prev) => pruneOrphanCollectionShelves(prev, aliveShelfKeys));
+    setShelfRatings((prev) => pruneOrphanShelfRatings(prev, booksRef.current));
+    setShelfRelations((prev) => pruneOrphanShelfRelations(prev, booksRef.current));
+    setPlanToReadShelfKeys((prev) =>
+      pruneOrphanPlanToReadShelves(prev, getAliveShelfKeys(booksRef.current)),
+    );
+    setCollections((prev) => pruneOrphanCollectionShelves(prev, getAliveShelfKeys(booksRef.current)));
     setSelectionResetKey((prev) => prev + 1);
   }, []);
 
   const handleBooksDeleted = useCallback((deletedIds: string[], nextStorage: StorageStats) => {
     const idSet = new Set(deletedIds);
-    const remaining = booksRef.current.filter((item) => !idSet.has(item.id));
-    const aliveShelfKeys = getAliveShelfKeys(remaining);
-    setBooks((prev) => prev.filter((item) => !idSet.has(item.id)));
+    setBooks((prev) => {
+      const next = prev.filter((item) => !idSet.has(item.id));
+      booksRef.current = next;
+      return next;
+    });
     setWeeklyPopularIds((prev) => prev.filter((id) => !idSet.has(id)));
-    setShelfRatings((prevRatings) => pruneOrphanShelfRatings(prevRatings, remaining));
-    setShelfRelations((prevRels) => pruneOrphanShelfRelations(prevRels, remaining));
+    setShelfRatings((prevRatings) => pruneOrphanShelfRatings(prevRatings, booksRef.current));
+    setShelfRelations((prevRels) => pruneOrphanShelfRelations(prevRels, booksRef.current));
     setBookAccess((prevAccess) => pruneDeletedBookAccess(prevAccess, idSet));
     setProgress((prev) =>
       Object.fromEntries(Object.entries(prev).filter(([id]) => !idSet.has(id))),
     );
     setShelfPrefs((prev) =>
-      pruneOrphanShelfPrefs(pruneDeletedBooksFromPrefs(prev, idSet), aliveShelfKeys),
+      pruneOrphanShelfPrefs(pruneDeletedBooksFromPrefs(prev, idSet), getAliveShelfKeys(booksRef.current)),
     );
-    setPlanToReadShelfKeys((prev) => pruneOrphanPlanToReadShelves(prev, aliveShelfKeys));
-    setCollections((prev) => pruneOrphanCollectionShelves(prev, aliveShelfKeys));
+    setPlanToReadShelfKeys((prev) =>
+      pruneOrphanPlanToReadShelves(prev, getAliveShelfKeys(booksRef.current)),
+    );
+    setCollections((prev) => pruneOrphanCollectionShelves(prev, getAliveShelfKeys(booksRef.current)));
     setPlanToReadBookIds((prev) => {
       const next = new Set(Array.from(prev).filter((id) => !idSet.has(id)));
       return next.size === prev.size ? prev : next;

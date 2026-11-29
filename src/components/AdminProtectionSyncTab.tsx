@@ -13,14 +13,16 @@ import { formatBytes, isCloudMode } from '@/lib/api';
 import { getBookSortTitle } from '@/lib/bookMetadata';
 import {
   type GuestPackBatchProgress,
+  type ProtectionPackFilterMode,
+  UNCLASSIFIED_SYNC_SHELF_LABEL,
+  buildProtectionSyncShelfOptions,
   createGuestPackSyncController,
+  filterProtectionSyncBooks,
+  resolveProtectionSyncShelfKey,
   runAdaptiveGuestPackSync,
 } from '@/lib/guestPackBatchSync';
-import { normalizeSearchText } from '@/lib/libraryFiltering';
-import { toShelfPrefKey } from '@/lib/shelfPrefs';
 import type { ToastType } from '@/hooks/useToast';
 
-type PackFilterMode = 'all' | 'missing' | 'ready';
 const LIST_PAGE_SIZE = 30;
 
 export interface AdminProtectionSyncTabProps {
@@ -50,8 +52,10 @@ export function AdminProtectionSyncTab({
   onApiError,
   onNotify,
 }: AdminProtectionSyncTabProps) {
-  const [shelfFilter, setShelfFilter] = useState<string>(initialShelfKey || 'all');
-  const [statusFilter, setStatusFilter] = useState<PackFilterMode>('all');
+  const [shelfFilter, setShelfFilter] = useState<string>(
+    initialShelfKey ? resolveProtectionSyncShelfKey(initialShelfKey) : 'all',
+  );
+  const [statusFilter, setStatusFilter] = useState<ProtectionPackFilterMode>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() =>
     initialBookId ? new Set([initialBookId]) : new Set(),
@@ -61,6 +65,7 @@ export function AdminProtectionSyncTab({
 
   const mountedRef = useRef(true);
   const controllerRef = useRef<ReturnType<typeof createGuestPackSyncController> | null>(null);
+  const appliedInitialFocusKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -71,43 +76,47 @@ export function AdminProtectionSyncTab({
     };
   }, []);
 
+  // Lỗi #16: chỉ áp dụng initialFocus ĐÚNG 1 LẦN cho mỗi lần mở tab, không reset bộ lọc hay tick lại sách khi eligibleBooks cập nhật sau mỗi cuốn đồng bộ xong
+  const initialFocusKey = initialBookId
+    ? `book:${initialBookId}`
+    : initialShelfKey
+      ? `shelf:${resolveProtectionSyncShelfKey(initialShelfKey)}`
+      : null;
+
   useEffect(() => {
+    if (!initialFocusKey) {
+      appliedInitialFocusKeyRef.current = null;
+      return;
+    }
+    if (appliedInitialFocusKeyRef.current === initialFocusKey) return;
+
     if (initialBookId) {
+      if (eligibleBooks.length === 0) return;
       const target = eligibleBooks.find((b) => b.id === initialBookId);
-      setShelfFilter(target ? toShelfPrefKey(target.shelf) : initialShelfKey || 'all');
+      setShelfFilter(
+        target
+          ? resolveProtectionSyncShelfKey(target.shelf)
+          : initialShelfKey
+            ? resolveProtectionSyncShelfKey(initialShelfKey)
+            : 'all',
+      );
       setStatusFilter('all');
       setSelectedIds(new Set([initialBookId]));
+      appliedInitialFocusKeyRef.current = initialFocusKey;
     } else if (initialShelfKey) {
-      setShelfFilter(initialShelfKey);
+      setShelfFilter(resolveProtectionSyncShelfKey(initialShelfKey));
       setStatusFilter('all');
       setSelectedIds(new Set());
+      appliedInitialFocusKeyRef.current = initialFocusKey;
     }
-  }, [eligibleBooks, initialBookId, initialShelfKey]);
+  }, [eligibleBooks, initialBookId, initialFocusKey, initialShelfKey]);
 
-  const shelfOptions = useMemo(() => {
-    const map = new Map<string, { key: string; name: string; total: number; missing: number }>();
-    for (const book of eligibleBooks) {
-      const name = book.shelf?.trim() || 'Kho chưa phân loại';
-      const key = toShelfPrefKey(name);
-      const entry = map.get(key) ?? { key, name, total: 0, missing: 0 };
-      entry.total += 1;
-      if (!book.guest_ready) entry.missing += 1;
-      map.set(key, entry);
-    }
-    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'vi'));
-  }, [eligibleBooks]);
+  const shelfOptions = useMemo(() => buildProtectionSyncShelfOptions(eligibleBooks), [eligibleBooks]);
 
-  const filteredBooks = useMemo(() => {
-    const normQuery = normalizeSearchText(searchQuery);
-    return eligibleBooks.filter((book) => {
-      if (shelfFilter !== 'all' && toShelfPrefKey(book.shelf) !== shelfFilter) return false;
-      if (statusFilter === 'missing' && book.guest_ready) return false;
-      if (statusFilter === 'ready' && !book.guest_ready) return false;
-      if (!normQuery) return true;
-      const haystack = normalizeSearchText(`${getBookSortTitle(book)} ${book.shelf} ${book.author}`);
-      return haystack.includes(normQuery);
-    });
-  }, [eligibleBooks, searchQuery, shelfFilter, statusFilter]);
+  const filteredBooks = useMemo(
+    () => filterProtectionSyncBooks(eligibleBooks, shelfFilter, statusFilter, searchQuery),
+    [eligibleBooks, searchQuery, shelfFilter, statusFilter],
+  );
 
   const selectedBooks = useMemo(
     () => eligibleBooks.filter((b) => selectedIds.has(b.id)),
@@ -443,8 +452,8 @@ export function AdminProtectionSyncTab({
                               {getBookSortTitle(book)}
                             </p>
                             <p className="truncate text-[10px] text-ink-muted">
-                              {book.shelf || 'Kho chưa phân loại'} · {book.file_type.toUpperCase()}{' '}
-                              · {formatBytes(book.file_size || 0)}
+                              {book.shelf?.trim() || UNCLASSIFIED_SYNC_SHELF_LABEL} ·{' '}
+                              {book.file_type.toUpperCase()} · {formatBytes(book.file_size || 0)}
                             </p>
                           </div>
                         </div>

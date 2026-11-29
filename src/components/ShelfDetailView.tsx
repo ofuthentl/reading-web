@@ -140,10 +140,32 @@ export function ShelfDetailView({
     });
   }, [shelf.books, normalizedQuery, onlyPtrVolumes, planToReadBookIds]);
 
+  // Lỗi #20: chỉ đếm và chỉ Xoá / Chuyển kệ đúng các tập đang hiển thị trong kệ sau khi lọc cục bộ
   const selectedInShelf = useMemo(
-    () => shelf.books.filter((book) => selectedIds.has(book.id)),
-    [shelf.books, selectedIds],
+    () => displayedBooks.filter((book) => selectedIds.has(book.id)),
+    [displayedBooks, selectedIds],
   );
+
+  useEffect(() => {
+    if (!selectionMode || selectedIds.size === 0) return;
+    const visibleIds = new Set(displayedBooks.map((book) => book.id));
+    let hasHiddenSelection = false;
+    for (const id of selectedIds) {
+      if (!visibleIds.has(id)) {
+        hasHiddenSelection = true;
+        break;
+      }
+    }
+    if (hasHiddenSelection) {
+      onSelectBookIds(displayedBooks.filter((b) => selectedIds.has(b.id)).map((b) => b.id));
+    }
+  }, [displayedBooks, onSelectBookIds, selectedIds, selectionMode]);
+
+  useEffect(() => {
+    return () => {
+      onClearSelection();
+    };
+  }, [onClearSelection]);
 
   const allDisplayedSelected =
     displayedBooks.length > 0 && displayedBooks.every((book) => selectedIds.has(book.id));

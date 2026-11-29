@@ -15,6 +15,7 @@ export interface ReconcileOrphanItem {
 
 export interface StorageReconcileReport {
   generatedAt: number;
+  partialScan?: boolean;
   truncated: boolean;
   nextCursor: string | null;
   scannedPages: number;
@@ -39,8 +40,8 @@ export interface StorageReconcileReport {
     recentOrphanCount: number;
     recentOrphanBytes: number;
   };
-  diffBytes: number;
-  missingInR2Count: number;
+  diffBytes: number | null;
+  missingInR2Count: number | null;
   missingInR2Sample: string[];
   orphansTruncated: boolean;
   orphans: ReconcileOrphanItem[];
@@ -75,6 +76,7 @@ export async function fetchStorageReconcileReport(options?: {
     const totalBytes = fileBytes + coverBytes;
     return {
       generatedAt: Date.now(),
+      partialScan: false,
       truncated: false,
       nextCursor: null,
       scannedPages: 1,
@@ -122,6 +124,8 @@ export async function fetchStorageReconcileReport(options?: {
   return data as StorageReconcileReport;
 }
 
+const MAX_CLEANUP_BATCH_KEYS = 200;
+
 export async function cleanupOrphanStorageKeys(keys: string[]): Promise<StorageCleanupResult> {
   assertApiConfigured();
   if (!isCloudMode) {
@@ -136,24 +140,35 @@ export async function cleanupOrphanStorageKeys(keys: string[]): Promise<StorageC
     };
   }
 
-  const res = await apiFetch('/api/admin/storage/reconcile/cleanup', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ keys }),
-  });
-  const data = (await res.json().catch(() => ({}))) as Partial<StorageCleanupResult> & {
-    error?: string;
-  };
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error || 'Không thể dọn các tệp rác mồ côi trên R2.');
-  }
-  return {
+  const aggregate: StorageCleanupResult = {
     ok: true,
-    deletedKeys: Array.isArray(data.deletedKeys) ? data.deletedKeys : [],
-    deletedCount: Number(data.deletedCount ?? 0),
-    reclaimedBytes: Number(data.reclaimedBytes ?? 0),
-    skippedActiveCount: Number(data.skippedActiveCount ?? 0),
-    skippedRecentCount: Number(data.skippedRecentCount ?? 0),
-    skippedNotFoundCount: Number(data.skippedNotFoundCount ?? 0),
+    deletedKeys: [],
+    deletedCount: 0,
+    reclaimedBytes: 0,
+    skippedActiveCount: 0,
+    skippedRecentCount: 0,
+    skippedNotFoundCount: 0,
   };
+
+  for (let i = 0; i < keys.length; i += MAX_CLEANUP_BATCH_KEYS) {
+    const chunk = keys.slice(i, i + MAX_CLEANUP_BATCH_KEYS);
+    const res = await apiFetch('/api/admin/storage/reconcile/cleanup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ keys: chunk }),
+    });
+    const data = (await res.json().catch(() => ({}))) as Partial<StorageCleanupResult> & {
+      error?: string;
+    };
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || 'Không thể dọn các tệp rác mồ côi trên R2.');
+    }
+    if (Array.isArray(data.deletedKeys)) aggregate.deletedKeys.push(...data.deletedKeys);
+    aggregate.deletedCount += Number(data.deletedCount ?? 0);
+    aggregate.reclaimedBytes += Number(data.reclaimedBytes ?? 0);
+    aggregate.skippedActiveCount += Number(data.skippedActiveCount ?? 0);
+    aggregate.skippedRecentCount += Number(data.skippedRecentCount ?? 0);
+    aggregate.skippedNotFoundCount += Number(data.skippedNotFoundCount ?? 0);
+  }
+  return aggregate;
 }

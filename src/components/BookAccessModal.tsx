@@ -1,5 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
-import { BookOpen, Globe, Layers, ListChecks, Loader2, Lock, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  BookOpen,
+  Globe,
+  Layers,
+  ListChecks,
+  Loader2,
+  Lock,
+  RefreshCw,
+  X,
+} from 'lucide-react';
 import type {
   Book,
   BookAccessMode,
@@ -20,8 +30,14 @@ import type { ToastType } from '@/hooks/useToast';
 import { isCloudMode } from '@/lib/api';
 import {
   type AdminBookChapterAccessItem,
+  applyMembersToLockedChapterDrafts,
+  buildMemberMetaMap,
   fetchAdminBookAccessDetail,
+  lockChapterDraftsFromIndex,
   saveAdminBookAccessConfig,
+  toggleChapterDraftLock,
+  toggleChapterDraftMember,
+  unlockAllChapterDrafts,
 } from '@/lib/bookAccessApi';
 import { getBookSortTitle } from '@/lib/bookMetadata';
 import {
@@ -55,6 +71,8 @@ export function BookAccessModal({
 }: BookAccessModalProps) {
   const [activeTab, setActiveTab] = useState<'book' | 'chapters'>('book');
   const [loading, setLoading] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [saving, setSaving] = useState(false);
   const [mode, setMode] = useState<BookAccessMode>('inherit');
   const [shelfRestricted, setShelfRestricted] = useState(false);
@@ -84,6 +102,7 @@ export function BookAccessModal({
     setManualLabel('');
 
     if (!isCloudMode) {
+      setLoadFailed(false);
       setMode('inherit');
       setShelfRestricted(false);
       setHasGuestPack(false);
@@ -96,6 +115,7 @@ export function BookAccessModal({
       return () => controller.abort();
     }
 
+    setLoadFailed(false);
     setLoading(true);
     void Promise.all([
       fetchAdminBookAccessDetail(bookId, controller.signal),
@@ -105,38 +125,27 @@ export function BookAccessModal({
     ])
       .then(([detail, guestList, rules, presetList]) => {
         if (controller.signal.aborted) return;
+        setLoadFailed(false);
         setMode(detail.bookRule.mode);
         setShelfRestricted(detail.shelfRestricted);
         setHasGuestPack(detail.hasGuestPack);
         setGuests(guestList);
         setPresets(presetList);
         setShelfRules(rules);
-
-        const bookMemberMap = new Map<string, SelectedMemberMeta>();
-        for (const u of detail.bookRule.allowedUsers) {
-          bookMemberMap.set(u.discordUserId, {
-            discordUserId: u.discordUserId,
-            label: u.discordUsername || u.label || null,
-          });
-        }
-        setSelectedBookMembers(bookMemberMap);
+        setSelectedBookMembers(buildMemberMetaMap(detail.bookRule.allowedUsers));
         setChapters(detail.chapters);
-
         const drafts = new Map<string, ChapterLockDraftState>();
         for (const ch of detail.chapters) {
-          const allowedMap = new Map<string, SelectedMemberMeta>();
-          for (const u of ch.allowedUsers) {
-            allowedMap.set(u.discordUserId, {
-              discordUserId: u.discordUserId,
-              label: u.discordUsername || u.label || null,
-            });
-          }
-          drafts.set(ch.chapterKey, { locked: ch.locked, allowedMap });
+          drafts.set(ch.chapterKey, {
+            locked: ch.locked,
+            allowedMap: buildMemberMetaMap(ch.allowedUsers),
+          });
         }
         setChapterDrafts(drafts);
       })
       .catch((err) => {
         if (!controller.signal.aborted) {
+          setLoadFailed(true);
           onApiError?.(err, 'Không thể tải cấu hình phân quyền tập và chương.');
         }
       })
@@ -145,7 +154,7 @@ export function BookAccessModal({
       });
 
     return () => controller.abort();
-  }, [bookId, onApiError]);
+  }, [bookId, onApiError, reloadNonce]);
 
   const knownGuestIds = useMemo(() => new Set(guests.map((g) => g.discordUserId)), [guests]);
   const preGrantedOnlyUsers = useMemo(
@@ -175,7 +184,7 @@ export function BookAccessModal({
   );
 
   const handleSave = async () => {
-    if (saving) return;
+    if (saving || loading || loadFailed) return;
     setSaving(true);
     try {
       const lockedChaptersPayload = chapters
@@ -244,8 +253,9 @@ export function BookAccessModal({
         <div className="grid grid-cols-2 gap-1.5 border-b border-line bg-canvas/60 px-5 py-2.5 text-xs">
           <button
             type="button"
+            disabled={loading || loadFailed}
             onClick={() => setActiveTab('book')}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 font-semibold transition ${
+            className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 font-semibold transition disabled:opacity-45 ${
               activeTab === 'book'
                 ? 'border-accent bg-accent/12 text-accent'
                 : 'border-line bg-surface text-ink-muted hover:text-ink'
@@ -256,8 +266,9 @@ export function BookAccessModal({
           </button>
           <button
             type="button"
+            disabled={loading || loadFailed}
             onClick={() => setActiveTab('chapters')}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 font-semibold transition ${
+            className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 font-semibold transition disabled:opacity-45 ${
               activeTab === 'chapters'
                 ? 'border-crimson-accent/50 bg-crimson-accent/12 text-crimson-accent'
                 : 'border-line bg-surface text-ink-muted hover:text-ink'
@@ -278,6 +289,22 @@ export function BookAccessModal({
             <div className="flex items-center justify-center gap-2 rounded-xl border border-line bg-canvas py-12 text-xs text-ink-muted">
               <Loader2 className="h-4 w-4 animate-spin text-accent" />
               <span>Đang tải cấu hình tập sách &amp; mục lục chương...</span>
+            </div>
+          ) : loadFailed ? (
+            <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-red-500/35 bg-red-500/10 px-4 py-10 text-center text-xs text-red-800 dark:text-red-200">
+              <AlertTriangle className="h-5 w-5" />
+              <p className="max-w-md leading-relaxed">
+                Không tải được cấu hình phân quyền hiện tại từ máy chủ. Nút Lưu đã được tạm khoá để
+                tránh vô tình ghi đè quyền cũ bằng mặc định.
+              </p>
+              <button
+                type="button"
+                onClick={() => setReloadNonce((n) => n + 1)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3.5 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>Thử tải lại</span>
+              </button>
             </div>
           ) : activeTab === 'book' ? (
             <>
@@ -396,10 +423,7 @@ export function BookAccessModal({
                     }}
                     onClearAll={() => setSelectedBookMembers(new Map())}
                     onCopyFromRule={(rule) => {
-                      const next = new Map<string, SelectedMemberMeta>();
-                      for (const u of rule.allowedUsers) {
-                        next.set(u.discordUserId, { discordUserId: u.discordUserId, label: u.discordUsername || u.label || null });
-                      }
+                      const next = buildMemberMetaMap(rule.allowedUsers);
                       setSelectedBookMembers(next);
                       onNotify?.(`Đã sao chép ${next.size} thành viên.`, 'info');
                     }}
@@ -429,55 +453,16 @@ export function BookAccessModal({
               chapters={chapters}
               draftByKey={chapterDrafts}
               guests={guests}
-              onToggleChapterLock={(chapterKey) => {
-                setChapterDrafts((prev) => {
-                  const next = new Map(prev);
-                  const cur = next.get(chapterKey) ?? { locked: false, allowedMap: new Map() };
-                  next.set(chapterKey, { ...cur, locked: !cur.locked });
-                  return next;
-                });
-              }}
-              onLockFromIndex={(startIdx) => {
-                setChapterDrafts((prev) => {
-                  const next = new Map(prev);
-                  for (let i = startIdx; i < chapters.length; i += 1) {
-                    const k = chapters[i].chapterKey;
-                    const cur = next.get(k) ?? { locked: false, allowedMap: new Map() };
-                    next.set(k, { ...cur, locked: true });
-                  }
-                  return next;
-                });
-              }}
-              onUnlockAllChapters={() => {
-                setChapterDrafts((prev) => {
-                  const next = new Map(prev);
-                  for (const [k, cur] of next.entries()) {
-                    next.set(k, { ...cur, locked: false });
-                  }
-                  return next;
-                });
-              }}
-              onToggleChapterMember={(chapterKey, discordUserId, label) => {
-                setChapterDrafts((prev) => {
-                  const next = new Map(prev);
-                  const cur = next.get(chapterKey) ?? { locked: true, allowedMap: new Map() };
-                  const allowedMap = new Map(cur.allowedMap);
-                  if (allowedMap.has(discordUserId)) allowedMap.delete(discordUserId);
-                  else allowedMap.set(discordUserId, { discordUserId, label });
-                  next.set(chapterKey, { locked: true, allowedMap });
-                  return next;
-                });
-              }}
+              onToggleChapterLock={(key) => setChapterDrafts((p) => toggleChapterDraftLock(p, key))}
+              onLockFromIndex={(idx) =>
+                setChapterDrafts((p) => lockChapterDraftsFromIndex(p, chapters, idx))
+              }
+              onUnlockAllChapters={() => setChapterDrafts(unlockAllChapterDrafts)}
+              onToggleChapterMember={(key, uid, lbl) =>
+                setChapterDrafts((p) => toggleChapterDraftMember(p, key, uid, lbl))
+              }
               onApplyMembersToAllLocked={(sourceMap) => {
-                setChapterDrafts((prev) => {
-                  const next = new Map(prev);
-                  for (const [k, cur] of next.entries()) {
-                    if (cur.locked) {
-                      next.set(k, { locked: true, allowedMap: new Map(sourceMap) });
-                    }
-                  }
-                  return next;
-                });
+                setChapterDrafts((p) => applyMembersToLockedChapterDrafts(p, sourceMap));
                 onNotify?.(
                   `Đã áp dụng danh sách ${sourceMap.size} thành viên cho mọi chương đang khoá.`,
                   'info',
@@ -509,7 +494,7 @@ export function BookAccessModal({
           </button>
           <button
             type="button"
-            disabled={saving || loading}
+            disabled={saving || loading || loadFailed}
             onClick={() => void handleSave()}
             className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-4 py-2 text-sm font-medium text-accent-foreground transition hover:bg-accent-hover disabled:opacity-45"
           >

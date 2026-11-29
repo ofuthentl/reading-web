@@ -269,3 +269,28 @@ export function prioritizeGuestReadable(books: Book[], sessionRole?: AuthRole): 
   }
   return [...ready, ...locked];
 }
+
+/**
+ * Khoanh vùng danh sách ID đã chọn theo đúng tập sách đang hiển thị (Lỗi #20):
+ * không bao giờ giữ hay xoá/chuyển kệ nhầm các cuốn đang bị lọc ẩn.
+ */
+export function filterSelectedIdsByVisibleBooks(
+  selectedIds: ReadonlySet<string>,
+  visibleBooks: readonly Pick<Book, 'id'>[],
+): Set<string> {
+  if (selectedIds.size === 0) return new Set();
+  const visibleIdSet = new Set(visibleBooks.map((b) => b.id));
+  const next = new Set<string>();
+  for (const id of selectedIds) {
+    if (visibleIdSet.has(id)) next.add(id);
+  }
+  return next;
+}
+
+export function selectVisibleBooksByIds(
+  visibleBooks: readonly Book[],
+  selectedIds: ReadonlySet<string>,
+): Book[] {
+  if (selectedIds.size === 0) return [];
+  return visibleBooks.filter((book) => selectedIds.has(book.id));
+}

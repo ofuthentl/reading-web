@@ -2,6 +2,16 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it } from 'node:test';
+import type { Book } from '../src/types';
+import {
+  UNCLASSIFIED_SYNC_SHELF_KEY,
+  buildProtectionSyncShelfOptions,
+  filterProtectionSyncBooks,
+} from '../src/lib/guestPackBatchSync';
+import {
+  filterSelectedIdsByVisibleBooks,
+  selectVisibleBooksByIds,
+} from '../src/lib/libraryFiltering';
 import {
   authenticatePasscodeOrKey,
   createSignedToken,
@@ -466,5 +476,54 @@ describe('Audit Wave 1 (Worker) — Ban 401 (#4), Owner minIat (#51), Replace (#
         ),
       (err: { status?: number }) => err?.status === 403,
     );
+  });
+});
+
+describe('Audit Wave 1 (Frontend) — Lọc Kho chưa phân loại (#17), Chọn nhiều (#20) & crimson-accent (#18)', () => {
+  const mkBook = (id: string, title: string, shelf: string, guestReady: boolean): Book => ({
+    id,
+    title,
+    author: 'Author',
+    shelf,
+    file_type: 'epub',
+    file_size: 1000,
+    cover_size: 0,
+    cover_key: null,
+    cover_color: '#333',
+    file_key: `books/${id}.epub`,
+    created_at: '2026-11-29',
+    guest_ready: guestReady,
+  });
+  const sampleBooks: Book[] = [
+    mkBook('b-unclassified-1', 'Truyện Lẻ A', '', false),
+    mkBook('b-unclassified-2', 'Truyện Lẻ B', '   ', true),
+    mkBook('b-series-1', 'SAO Tập 1', 'Sword Art Online', false),
+  ];
+
+  it('lọc "Kho chưa phân loại" trong AdminProtectionSyncTab khớp đúng sách shelf rỗng (#17)', () => {
+    const options = buildProtectionSyncShelfOptions(sampleBooks);
+    const unclassifiedOpt = options.find((opt) => opt.key === UNCLASSIFIED_SYNC_SHELF_KEY);
+    assert.ok(unclassifiedOpt && unclassifiedOpt.total === 2 && unclassifiedOpt.missing === 1);
+    assert.deepEqual(
+      filterProtectionSyncBooks(sampleBooks, unclassifiedOpt.key, 'all', '').map((b) => b.id),
+      ['b-unclassified-1', 'b-unclassified-2'],
+    );
+    assert.deepEqual(
+      filterProtectionSyncBooks(sampleBooks, unclassifiedOpt.key, 'missing', '').map((b) => b.id),
+      ['b-unclassified-1'],
+    );
+  });
+
+  it('chọn nhiều tự lọc bỏ sách đang bị ẩn theo danh sách hiển thị (#20) và đăng ký màu crimson-accent (#18)', () => {
+    const selected = new Set(['b-unclassified-1', 'b-unclassified-2', 'b-series-1']);
+    const visibleOnly = [sampleBooks[2]];
+    assert.deepEqual(Array.from(filterSelectedIdsByVisibleBooks(selected, visibleOnly)), ['b-series-1']);
+    assert.deepEqual(selectVisibleBooksByIds(visibleOnly, selected).map((b) => b.id), ['b-series-1']);
+
+    const twConfig = readFileSync(resolve(process.cwd(), 'tailwind.config.js'), 'utf8');
+    const indexCss = readFileSync(resolve(process.cwd(), 'src', 'index.css'), 'utf8');
+    assert.ok(twConfig.includes("'crimson-accent': 'rgb(var(--color-crimson) / <alpha-value>)'"));
+    assert.ok(!indexCss.includes('.text-crimson-accent'));
+    assert.ok(!indexCss.includes('.bg-crimson-accent'));
   });
 });
