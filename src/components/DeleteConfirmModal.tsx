@@ -64,9 +64,9 @@ export function DeleteConfirmModal({
       closeDisabled={deleting}
       ariaLabelledBy="delete-confirm-modal-title"
       zIndexClass="z-[60]"
-      panelClassName="moonlit-card fade-in w-full max-w-lg overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl dark:border-line-strong/70"
+      panelClassName="moonlit-card fade-in flex max-h-[85dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl dark:border-line-strong/70"
     >
-        <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-line px-5 py-4">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-red-700/30 bg-red-600/10 text-red-700 dark:border-red-400/30 dark:text-red-400">
               <AlertTriangle className="h-5 w-5" />
@@ -95,7 +95,7 @@ export function DeleteConfirmModal({
           </button>
         </div>
 
-        <div className="space-y-3.5 px-5 py-4">
+        <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-5 py-4 scrollbar-thin">
           <p className="text-sm leading-relaxed text-ink-muted">
             Thao tác này sẽ xoá vĩnh viễn tệp sách, ảnh bìa trên bộ nhớ đám mây, bản cache cục bộ
             và tiến độ đọc liên quan. Không thể hoàn tác sau khi xoá.
@@ -121,7 +121,7 @@ export function DeleteConfirmModal({
           </ul>
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-line bg-canvas/60 px-5 py-3.5">
+        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-line bg-canvas/60 px-5 py-3.5">
           <button
             type="button"
             onClick={onClose}

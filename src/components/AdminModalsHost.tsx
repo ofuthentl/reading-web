@@ -4,6 +4,7 @@ import { BookEditModal } from '@/components/BookEditModal';
 import { BulkShelfModal } from '@/components/BulkShelfModal';
 import { DeleteConfirmModal } from '@/components/DeleteConfirmModal';
 import { ShelfRenameModal } from '@/components/ShelfRenameModal';
+import { toShelfPrefKey } from '@/lib/shelfPrefs';
 import type { ToastType } from '@/hooks/useToast';
 
 const LazyUploadDropzone = lazy(() =>
@@ -118,13 +119,11 @@ export function AdminModalsHost({
     () => new Map(shelves.map((s) => [s.key, s.name])),
     [shelves],
   );
-  const batchNoteTargetShelf = useMemo(
-    () =>
-      modal.kind === 'shelf-batch-note'
-        ? (shelves.find((s) => s.key === modal.shelfKey) ?? null)
-        : null,
-    [modal, shelves],
-  );
+  const batchNoteTargetShelf = useMemo(() => {
+    if (modal.kind !== 'shelf-batch-note') return null;
+    const normalizedKey = toShelfPrefKey(modal.shelfKey) || 'kho chưa phân loại';
+    return shelves.find((s) => s.key === normalizedKey) ?? null;
+  }, [modal, shelves]);
 
   return (
     <>

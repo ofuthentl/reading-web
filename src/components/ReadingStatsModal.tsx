@@ -13,9 +13,9 @@ import {
 } from 'lucide-react';
 import type { AuthRole, Book, ReadingProgress } from '@/types';
 import { DailyGoalCard } from '@/components/DailyGoalCard';
+import { ModalShell } from '@/components/ModalShell';
 import { ReadingHeatmapSection } from '@/components/ReadingHeatmapSection';
 import type { BookOpenJumpTarget } from '@/hooks/useBookReader';
-import { useBodyScrollLock } from '@/hooks/useBodyScrollLock';
 import { isAuthError } from '@/lib/authSession';
 import { getBookSortTitle, getDisplayAuthor } from '@/lib/bookMetadata';
 import { computeDetailedLibraryInsights } from '@/lib/readingStats';
@@ -78,17 +78,6 @@ export function ReadingStatsModal({
   const progressRef = useRef(progress);
   progressRef.current = progress;
 
-  useBodyScrollLock(open);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !quoteVaultOpen && !wrappedOpen) onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose, quoteVaultOpen, wrappedOpen]);
-
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
@@ -129,18 +118,15 @@ export function ReadingStatsModal({
 
   return (
     <>
-      <div
-        className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="reading-stats-title"
-        onClick={onClose}
+      <ModalShell
+        open={open}
+        onClose={onClose}
+        closeDisabled={quoteVaultOpen || wrappedOpen}
+        ariaLabelledBy="reading-stats-title"
+        zIndexClass="z-50"
+        panelClassName="moonlit-card fade-in flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl dark:border-line-strong/70"
       >
-      <div
-        className="moonlit-card fade-in flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl dark:border-line-strong/70"
-        onClick={(event) => event.stopPropagation()}
-      >
-        <div className="flex items-center justify-between gap-3 border-b border-line px-5 py-4">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-line px-5 py-4">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-line bg-subtle text-accent">
               <BarChart3 className="h-5 w-5" />
@@ -192,7 +178,7 @@ export function ReadingStatsModal({
           </div>
         </div>
 
-        <div className="scrollbar-thin flex-1 space-y-5 overflow-y-auto px-5 py-5">
+        <div className="scrollbar-thin min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5">
           {/* Cấp độ Độc giả */}
           <div className="rounded-2xl border border-line bg-canvas p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -357,8 +343,7 @@ export function ReadingStatsModal({
             )}
           </div>
         </div>
-      </div>
-      </div>
+      </ModalShell>
 
       {quoteVaultOpen && (
         <Suspense fallback={null}>

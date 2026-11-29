@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   ArrowUpRight,
   BookMarked,
@@ -11,7 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AuthRole, Book, HighlightColor, LibraryHighlightItem } from '@/types';
-import { useBodyScrollLock } from '@/hooks/useBodyScrollLock';
+import { ModalShell } from '@/components/ModalShell';
 import { isAuthError } from '@/lib/authSession';
 import {
   HIGHLIGHT_COLOR_OPTIONS,
@@ -43,9 +42,11 @@ export function QuoteVaultModal({
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState('');
   const [colorFilter, setColorFilter] = useState<HighlightColor | 'all'>('all');
+  const [deletingIds, setDeletingIds] = useState<Set<string>>(() => new Set());
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const deletingIdsRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
   const protectCopy = sessionRole === 'guest';
-  useBodyScrollLock(open);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -58,6 +59,7 @@ export function QuoteVaultModal({
     if (!open) return;
     const controller = new AbortController();
     setLoading(true);
+    setDeleteError(null);
     fetchAllLibraryHighlights(books, controller.signal)
       .then((list) => {
         if (!controller.signal.aborted && mountedRef.current) setItems(list);
@@ -76,25 +78,13 @@ export function QuoteVaultModal({
     return () => controller.abort();
   }, [books, onApiError, open]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [onClose, open]);
-
   const booksById = useMemo(() => {
     const map = new Map<string, Book>();
     for (const b of books) map.set(b.id, b);
     return map;
   }, [books]);
 
-  const groupedByShelf = useMemo(() => {
+  const { groupedByShelf, filteredCount } = useMemo(() => {
     const normQ = normalizeSearchText(query);
     const filtered = items.filter((item) => {
       if (colorFilter !== 'all' && item.color !== colorFilter) return false;
@@ -112,10 +102,19 @@ export function QuoteVaultModal({
       arr.push(hl);
       groups.set(shelfName, arr);
     }
-    return Array.from(groups.entries());
+    return {
+      groupedByShelf: Array.from(groups.entries()),
+      filteredCount: filtered.length,
+    };
   }, [colorFilter, items, query]);
 
+  const isFiltered = Boolean(query.trim()) || colorFilter !== 'all';
+
   const handleDelete = async (hl: LibraryHighlightItem) => {
+    if (deletingIdsRef.current.has(hl.id)) return;
+    deletingIdsRef.current.add(hl.id);
+    setDeletingIds(new Set(deletingIdsRef.current));
+    setDeleteError(null);
     try {
       await deleteBookHighlight(hl.id, hl.bookId);
       if (!mountedRef.current) return;
@@ -124,18 +123,36 @@ export function QuoteVaultModal({
     } catch (err) {
       if (isAuthError(err)) {
         onApiError?.(err, 'Phiên đăng nhập đã hết hạn.');
+        return;
+      }
+      if (!mountedRef.current) return;
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Không thể xoá trích dẫn. Vui lòng thử lại.';
+      setDeleteError(msg);
+    } finally {
+      deletingIdsRef.current.delete(hl.id);
+      if (mountedRef.current) {
+        setDeletingIds(new Set(deletingIdsRef.current));
       }
     }
   };
 
-  if (!open || typeof document === 'undefined') return null;
+  if (!open) return null;
   const allowInputClipboard = (target: EventTarget | null) =>
     target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
 
-  return createPortal(
-    <div
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm sm:p-5"
-      onClick={onClose}
+  return (
+    <ModalShell
+      open={open}
+      onClose={onClose}
+      ariaLabel="Kho trích dẫn"
+      zIndexClass="z-[66]"
+      backdropClassName="items-center justify-center p-3 sm:p-5"
+      panelClassName={`flex max-h-[88dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-line bg-surface text-ink shadow-2xl ${
+        protectCopy ? 'select-none' : ''
+      }`}
       onCopy={
         protectCopy
           ? (e) => {
@@ -151,16 +168,7 @@ export function QuoteVaultModal({
           : undefined
       }
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Kho trích dẫn"
-        onClick={(e) => e.stopPropagation()}
-        className={`flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-line bg-surface text-ink shadow-2xl ${
-          protectCopy ? 'select-none' : ''
-        }`}
-      >
-        <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3.5 sm:px-5">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-line px-4 py-3.5 sm:px-5">
           <div className="flex items-center gap-2.5">
             <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-accent/15 text-accent">
               <BookMarked className="h-4 w-4" />
@@ -168,7 +176,9 @@ export function QuoteVaultModal({
             <div>
               <h2 className="font-display text-base font-bold">Kho trích dẫn cá nhân</h2>
               <p className="text-xs text-ink-muted">
-                {items.length} đoạn tâm đắc đã lưu trên {groupedByShelf.length} bộ truyện
+                {isFiltered
+                  ? `${filteredCount} / ${items.length} đoạn · ${groupedByShelf.length} bộ truyện`
+                  : `${items.length} đoạn tâm đắc đã lưu trên ${groupedByShelf.length} bộ truyện`}
               </p>
             </div>
           </div>
@@ -202,7 +212,7 @@ export function QuoteVaultModal({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 border-b border-line bg-subtle/40 px-4 py-2.5 sm:px-5">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-subtle/40 px-4 py-2.5 sm:px-5">
           <div className="relative min-w-[12rem] flex-1">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
             <input
@@ -243,6 +253,23 @@ export function QuoteVaultModal({
             ))}
           </div>
         </div>
+
+        {deleteError && (
+          <div
+            role="alert"
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-red-500/30 bg-red-500/10 px-4 py-2 text-xs text-red-700 sm:px-5 dark:text-red-300"
+          >
+            <span>{deleteError}</span>
+            <button
+              type="button"
+              onClick={() => setDeleteError(null)}
+              aria-label="Ẩn thông báo lỗi"
+              className="rounded p-0.5 transition hover:bg-red-500/15"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
 
         <div className="scrollbar-thin min-h-0 flex-1 space-y-5 overflow-y-auto p-4 sm:p-5">
           {loading ? (
@@ -313,11 +340,16 @@ export function QuoteVaultModal({
                             )}
                             <button
                               type="button"
+                              disabled={deletingIds.has(hl.id)}
                               onClick={() => void handleDelete(hl)}
                               aria-label="Xoá trích dẫn"
-                              className="rounded-lg p-1 text-ink-muted transition hover:bg-red-500/10 hover:text-red-500"
+                              className="rounded-lg p-1 text-ink-muted transition hover:bg-red-500/10 hover:text-red-500 disabled:opacity-45"
                             >
-                              <Trash2 className="h-3.5 w-3.5" />
+                              {deletingIds.has(hl.id) ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Trash2 className="h-3.5 w-3.5" />
+                              )}
                             </button>
                           </div>
                         </div>
@@ -339,8 +371,6 @@ export function QuoteVaultModal({
             ))
           )}
         </div>
-      </div>
-    </div>,
-    document.body,
+    </ModalShell>
   );
 }

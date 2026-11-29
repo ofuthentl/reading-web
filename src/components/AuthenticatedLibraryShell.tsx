@@ -87,6 +87,14 @@ export function AuthenticatedLibraryShell({
   }, []);
 
   const closeModal = useCallback(() => setModal({ kind: 'none' }), []);
+  // Lỗi #21: tự đóng mọi hộp thoại phụ đang mở trước khi mở Trình đọc / Tải sách / Thống kê từ Ctrl+K
+  const closeAllTransientModals = useCallback(() => {
+    setModal({ kind: 'none' });
+    setInspectedBookId(null);
+    setStatsOpen(false);
+    setPaletteOpen(false);
+    setShortcutsOpen(false);
+  }, []);
 
   const store = useLibraryDataStore({
     session,
@@ -153,14 +161,10 @@ export function AuthenticatedLibraryShell({
       clearStoreOnLogout();
       clearFilters();
       closeLibraryShelf();
-      setModal({ kind: 'none' });
-      setInspectedBookId(null);
-      setStatsOpen(false);
-      setPaletteOpen(false);
-      setShortcutsOpen(false);
+      closeAllTransientModals();
     });
     return () => onRegisterCleanup(null);
-  }, [clearFilters, clearStoreOnLogout, closeBook, closeLibraryShelf, onRegisterCleanup]);
+  }, [clearFilters, clearStoreOnLogout, closeAllTransientModals, closeBook, closeLibraryShelf, onRegisterCleanup]);
 
   const existingShelves = useMemo(
     () => libraryViewState.allShelves.map((shelf) => shelf.name),
@@ -235,7 +239,10 @@ export function AuthenticatedLibraryShell({
             }
             onRefresh={() => void loadLibrary()}
             onLogout={onLogout}
-            onOpenBook={(book: Book) => void reader.openBook(book)}
+            onOpenBook={(book: Book) => {
+              closeAllTransientModals();
+              void reader.openBook(book);
+            }}
             onInspectBook={(book: Book) => setInspectedBookId(book.id)}
             onDismissContinue={store.handleResetBookProgress}
             onUploadClick={isOwner ? () => setModal({ kind: 'upload' }) : undefined}
@@ -338,22 +345,30 @@ export function AuthenticatedLibraryShell({
             onClosePalette={() => setPaletteOpen(false)}
             onCloseShortcuts={() => setShortcutsOpen(false)}
             onOpenStats={() => {
+              closeAllTransientModals();
               closeBook();
               setStatsOpen(true);
             }}
-            onOpenBook={(book, jumpTarget) => void reader.openBook(book, jumpTarget)}
+            onOpenBook={(book, jumpTarget) => {
+              closeAllTransientModals();
+              void reader.openBook(book, jumpTarget);
+            }}
             onJumpToShelf={(shelfKey) => {
+              closeAllTransientModals();
               closeBook();
               handleJumpToShelf(shelfKey);
             }}
             onSelectAuthor={(author) => {
+              closeAllTransientModals();
               closeBook();
               libraryViewState.filterByAuthor(author);
             }}
             onSelectCollection={(colId) => {
+              closeAllTransientModals();
               closeBook();
+              clearFilters();
               setActiveTab('library');
-              libraryViewState.closeLibraryShelf();
+              closeLibraryShelf();
               libraryViewState.setActiveCollectionId(colId);
             }}
             onApiError={onApiError}
@@ -361,6 +376,7 @@ export function AuthenticatedLibraryShell({
             onUploadClick={
               isOwner
                 ? () => {
+                    closeAllTransientModals();
                     closeBook();
                     setModal({ kind: 'upload' });
                   }
@@ -370,13 +386,26 @@ export function AuthenticatedLibraryShell({
             onStartReread={store.handleStartRereadBook}
             onResetProgress={store.handleResetBookProgress}
             onTogglePlanToReadBook={store.handleTogglePlanToReadBook}
-            onEditBook={isOwner ? (book: Book) => setModal({ kind: 'edit', book }) : undefined}
+            onEditBook={
+              isOwner
+                ? (book: Book) => {
+                    closeAllTransientModals();
+                    setModal({ kind: 'edit', book });
+                  }
+                : undefined
+            }
             onManageBookAccess={
-              isOwner ? (book: Book) => setModal({ kind: 'book-access', book }) : undefined
+              isOwner
+                ? (book: Book) => {
+                    closeAllTransientModals();
+                    setModal({ kind: 'book-access', book });
+                  }
+                : undefined
             }
             onOpenLibraryHealth={
               isOwner
                 ? () => {
+                    closeAllTransientModals();
                     closeBook();
                     setModal({ kind: 'library-health' });
                   }
@@ -385,6 +414,7 @@ export function AuthenticatedLibraryShell({
             onOpenCacheManager={
               isOwner
                 ? () => {
+                    closeAllTransientModals();
                     closeBook();
                     setModal({ kind: 'cache-manager' });
                   }

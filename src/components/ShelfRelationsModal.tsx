@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { GitBranch, Loader2, Plus, Search, Trash2, X } from 'lucide-react';
 import type { ShelfGroup, ShelfRelation, ShelfRelationType } from '@/types';
-import { useBodyScrollLock } from '@/hooks/useBodyScrollLock';
+import { ModalShell } from '@/components/ModalShell';
 import type { ToastType } from '@/hooks/useToast';
 import { deleteShelfRelationApi, saveShelfRelationApi } from '@/lib/catalogApi';
 import { normalizeSearchText } from '@/lib/libraryFiltering';
@@ -75,23 +74,12 @@ export function ShelfRelationsModal({
   const [choice, setChoice] = useState<RelationChoice>('sequel_out');
   const [busy, setBusy] = useState(false);
 
-  useBodyScrollLock(open && Boolean(shelf));
-
   useEffect(() => {
     if (!open) return;
     setQuery('');
     setSelectedTargetKey('');
     setChoice('sequel_out');
   }, [open, shelf?.key]);
-
-  useEffect(() => {
-    if (!open || !shelf) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [busy, onClose, open, shelf]);
 
   const shelfByKey = useMemo(
     () => new Map(allShelves.map((s) => [s.key, s])),
@@ -123,7 +111,7 @@ export function ShelfRelationsModal({
     });
   }, [allShelves, query, shelf]);
 
-  if (!open || !shelf || typeof document === 'undefined') return null;
+  if (!open || !shelf) return null;
 
   const handleAdd = async () => {
     const targetShelf = shelfByKey.get(selectedTargetKey);
@@ -174,21 +162,16 @@ export function ShelfRelationsModal({
     }
   };
 
-  return createPortal(
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="shelf-relations-modal-title"
-      onClick={() => {
-        if (!busy) onClose();
-      }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+  return (
+    <ModalShell
+      open
+      onClose={onClose}
+      closeDisabled={busy}
+      ariaLabelledBy="shelf-relations-modal-title"
+      zIndexClass="z-50"
+      panelClassName="moonlit-card fade-in flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl dark:border-line-strong/70"
     >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="moonlit-card fade-in flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl dark:border-line-strong/70"
-      >
-        <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-line px-5 py-4">
           <div className="min-w-0 flex-1">
             <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-crimson-accent">
               LIÊN KẾT VŨ TRỤ &amp; NGOẠI TRUYỆN
@@ -214,7 +197,7 @@ export function ShelfRelationsModal({
           </button>
         </div>
 
-        <div className="scrollbar-thin flex-1 space-y-4 overflow-y-auto px-5 py-4">
+        <div className="scrollbar-thin min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
           <div className="space-y-2">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
               Đang liên kết ({currentLinks.length})
@@ -325,8 +308,6 @@ export function ShelfRelationsModal({
             </button>
           </div>
         </div>
-      </div>
-    </div>,
-    document.body,
+    </ModalShell>
   );
 }

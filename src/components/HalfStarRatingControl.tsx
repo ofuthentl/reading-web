@@ -1,4 +1,4 @@
-import { type MouseEvent, useState } from 'react';
+import { type KeyboardEvent, type MouseEvent, useState } from 'react';
 import { Star } from 'lucide-react';
 
 const STAR_INDICES = [1, 2, 3, 4, 5] as const;
@@ -43,6 +43,43 @@ export function HalfStarRatingControl({
     onChange(clamped);
   };
 
+  const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (disabled) return;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const nextValue = Math.min(5, Math.round(((value ?? 0) + 0.5) * 2) / 2);
+      if (value === null || Math.abs(nextValue - value) >= 0.01) {
+        triggerScore(nextValue, Math.ceil(nextValue));
+      }
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      const current = value ?? 1;
+      if (current <= 0.5 && value !== null) {
+        onChange(value);
+        return;
+      }
+      const nextValue = Math.max(0.5, Math.round((current - 0.5) * 2) / 2);
+      if (value === null || Math.abs(nextValue - value) >= 0.01) {
+        triggerScore(nextValue, Math.ceil(nextValue));
+      }
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      const nextValue = 0.5;
+      if (value === null || Math.abs(nextValue - value) >= 0.01) {
+        triggerScore(nextValue, 1);
+      }
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      const nextValue = 5;
+      if (value === null || Math.abs(nextValue - value) >= 0.01) {
+        triggerScore(nextValue, 5);
+      }
+    } else if ((e.key === 'Backspace' || e.key === 'Delete' || e.key === '0') && value !== null) {
+      e.preventDefault();
+      onChange(value);
+    }
+  };
+
   return (
     <div
       role="slider"
@@ -53,32 +90,7 @@ export function HalfStarRatingControl({
       aria-valuenow={value ?? 0}
       aria-valuetext={value ? `${value} trên 5 sao` : 'Chưa chấm sao'}
       onMouseLeave={() => setHoverScore(null)}
-      onKeyDown={(e) => {
-        if (disabled) return;
-        if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
-          e.preventDefault();
-          const next = Math.min(5, Math.round(((value ?? 0) + 0.5) * 2) / 2);
-          triggerScore(next, Math.ceil(next));
-        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
-          e.preventDefault();
-          const current = value ?? 1;
-          if (current <= 0.5 && value !== null) {
-            onChange(value);
-            return;
-          }
-          const next = Math.max(0.5, Math.round((current - 0.5) * 2) / 2);
-          triggerScore(next, Math.ceil(next));
-        } else if (e.key === 'Home') {
-          e.preventDefault();
-          triggerScore(0.5, 1);
-        } else if (e.key === 'End') {
-          e.preventDefault();
-          triggerScore(5, 5);
-        } else if ((e.key === 'Backspace' || e.key === 'Delete' || e.key === '0') && value !== null) {
-          e.preventDefault();
-          onChange(value);
-        }
-      }}
+      onKeyDown={handleKeyDown}
       className="inline-flex items-center gap-0.5 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70"
     >
       {STAR_INDICES.map((star) => {
