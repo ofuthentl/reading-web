@@ -20,6 +20,7 @@ export interface ReaderAutoScrollBarProps {
   open: boolean;
   playing: boolean;
   speed: number;
+  immersiveHidden?: boolean;
   palette: ReaderThemePalette;
   onTogglePlay: () => void;
   onChangeSpeed: (next: number) => void;
@@ -30,6 +31,7 @@ export function ReaderAutoScrollBar({
   open,
   playing,
   speed,
+  immersiveHidden = false,
   palette,
   onTogglePlay,
   onChangeSpeed,
@@ -41,7 +43,9 @@ export function ReaderAutoScrollBar({
       role="region"
       aria-label="Điều khiển tự động cuộn"
       onClick={(e) => e.stopPropagation()}
-      className={`fixed bottom-12 left-1/2 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs shadow-xl backdrop-blur-md ${palette.panelBg} ${palette.border}`}
+      className={`fixed left-1/2 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs shadow-xl backdrop-blur-md transition-[bottom,opacity] duration-200 ${
+        immersiveHidden ? 'bottom-4 opacity-80 hover:opacity-100' : 'bottom-12 opacity-100'
+      } ${palette.panelBg} ${palette.border}`}
     >
       <button
         type="button"
@@ -155,6 +159,7 @@ export function PullNextChapterIndicator({
 export function ReaderImmersionChrome({
   immersion,
   isPaginated,
+  immersiveHidden = false,
   scrollStageReady = true,
   chapterIndex,
   totalChapters,
@@ -167,6 +172,7 @@ export function ReaderImmersionChrome({
 }: {
   immersion: ReaderImmersionState;
   isPaginated: boolean;
+  immersiveHidden?: boolean;
   scrollStageReady?: boolean;
   chapterIndex: number;
   totalChapters: number;
@@ -198,6 +204,7 @@ export function ReaderImmersionChrome({
             open={immersion.autoScrollOpen}
             playing={immersion.autoScrollPlaying}
             speed={immersion.autoScrollSpeed}
+            immersiveHidden={immersiveHidden}
             palette={palette}
             onTogglePlay={() => immersion.setAutoScrollPlaying((v) => !v)}
             onChangeSpeed={immersion.setAutoScrollSpeed}

@@ -94,7 +94,7 @@ export function GuestCanvasReader({
   const [streamTimerEnabled, setStreamTimerEnabled] = useState(false);
 
   const {
-    ctrl, chapterIndex, chapterScrollRatio, setChapterScrollRatio,
+    ctrl, chapterIndex, chapterScrollRatio, commitScrollRatio,
     paginatedStartRatio, searchTarget,
     restoreTargetRatioRef, suppressSaveRef, overallPercent, computeBookPercent, syncChapterWords,
     computeRemainingEstimate, handleUpdateSettings,
@@ -243,7 +243,7 @@ export function GuestCanvasReader({
 
     const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
     const ratio = maxScroll > 0 ? Math.min(1, Math.max(0, currentTop / maxScroll)) : 1;
-    setChapterScrollRatio(ratio);
+    commitScrollRatio(ratio);
     if (suppressSaveRef.current) return;
 
     const reachedEndOfBook =
@@ -261,8 +261,8 @@ export function GuestCanvasReader({
       reachedEndOfBook,
     );
   }, [
-    chapterIndex, completedRef, computeBookPercent, currentTocItem, isPaginated, layout,
-    paintVisibleSlice, queueProgressSave, setChapterScrollRatio, suppressSaveRef,
+    chapterIndex, commitScrollRatio, completedRef, computeBookPercent, currentTocItem, isPaginated, layout,
+    paintVisibleSlice, queueProgressSave, suppressSaveRef,
     syncedChapterData, tocChapters.length, updateImmersiveOnScroll,
   ]);
   handleScrollRef.current = handleScroll;
@@ -449,7 +449,7 @@ export function GuestCanvasReader({
       )}
 
       <ReaderImmersionChrome
-        immersion={immersion} isPaginated={isPaginated} scrollStageReady={showScrollStage}
+        immersion={immersion} isPaginated={isPaginated} immersiveHidden={immersiveHidden} scrollStageReady={showScrollStage}
         chapterIndex={chapterIndex} totalChapters={tocChapters.length}
         nextChapterLabel={chapterNumbering.getChapterShortLabel(chapterIndex + 1)}
         nightDimPercent={settings.nightDimPercent} palette={palette}

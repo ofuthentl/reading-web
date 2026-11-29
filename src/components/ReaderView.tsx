@@ -18,6 +18,7 @@ import { useReaderBookFeatures } from '@/hooks/useReaderBookFeatures';
 import { useReaderChapterProgress } from '@/hooks/useReaderChapterProgress';
 import { useReaderImmersionTools } from '@/hooks/useReaderImmersionTools';
 import { useReaderSoundBarModel } from '@/hooks/useReaderScrollGestures';
+import { isConstrainedMobileDevice } from '@/lib/cache';
 import { applyChapterDomHighlights, captureOwnerSelectionDraft } from '@/lib/domHighlights';
 import { resolveOwnerFootnoteClick } from '@/lib/epubFootnotes';
 import { buildCanonicalChapterNumbering } from '@/lib/readerChapterNumbers';
@@ -69,7 +70,7 @@ export function ReaderView({
   );
 
   const {
-    ctrl, chapterIndex, chapterScrollRatio, setChapterScrollRatio,
+    ctrl, chapterIndex, chapterScrollRatio, chapterScrollRatioRef, commitScrollRatio,
     paginatedStartRatio, searchTarget,
     restoreTargetRatioRef, suppressSaveRef, overallPercent, computeBookPercent, syncChapterWords,
     computeRemainingEstimate, handleUpdateSettings,
@@ -116,7 +117,8 @@ export function ReaderView({
     });
 
     const nextIndex = chapterIndex + 1;
-    if (nextIndex >= parsedBook.chapters.length) {
+    // Trên iOS/di động hạn chế RAM: không giải nén sẵn ảnh chương sau ngay khi vừa mở chương hiện tại
+    if (nextIndex >= parsedBook.chapters.length || isConstrainedMobileDevice()) {
       return () => {
         cancelled = true;
       };
@@ -185,8 +187,6 @@ export function ReaderView({
     applyChapterDomHighlights(scrollContainerRef.current, features.chapterHighlights);
   }, [currentChapter?.content_html, currentChapter?.id, features.chapterHighlights, isPaginated]);
 
-  const chapterScrollRatioRef = useRef(chapterScrollRatio);
-  chapterScrollRatioRef.current = chapterScrollRatio;
   const handleScrollRef = useRef<() => void>(() => undefined);
 
   const handleScroll = useCallback(() => {
@@ -198,7 +198,7 @@ export function ReaderView({
 
     const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
     const ratio = maxScroll > 0 ? Math.min(1, Math.max(0, currentTop / maxScroll)) : 1;
-    setChapterScrollRatio(ratio);
+    commitScrollRatio(ratio);
     if (suppressSaveRef.current || hasPendingLazyMedia) return;
 
     const reachedEndOfBook =
@@ -220,8 +220,8 @@ export function ReaderView({
       reachedEndOfBook,
     );
   }, [
-    chapterIndex, chapters.length, completedRef, computeBookPercent, currentChapter,
-    hasPendingLazyMedia, isPaginated, queueProgressSave, setChapterScrollRatio,
+    chapterIndex, chapters.length, commitScrollRatio, completedRef, computeBookPercent, currentChapter,
+    hasPendingLazyMedia, isPaginated, queueProgressSave,
     suppressSaveRef, updateImmersiveOnScroll,
   ]);
   handleScrollRef.current = handleScroll;
@@ -301,7 +301,7 @@ export function ReaderView({
       window.removeEventListener('resize', onResize);
       if (raf) cancelAnimationFrame(raf);
     };
-  }, [isPaginated, lastScrollTopRef]);
+  }, [chapterScrollRatioRef, isPaginated, lastScrollTopRef]);
 
   useEffect(() => {
     if (isPaginated || hasPendingLazyMedia || !searchTarget || searchTarget.chapterIndex !== chapterIndex) return;
@@ -327,14 +327,14 @@ export function ReaderView({
   const handleContentSelectionEnd = useCallback(
     (container: HTMLElement | null) => {
       window.setTimeout(() => {
-        const draft = captureOwnerSelectionDraft(container, chapterScrollRatio);
+        const draft = captureOwnerSelectionDraft(container, chapterScrollRatioRef.current);
         if (draft) {
           features.setEditingHighlight(null);
           features.setSelectionDraft(draft);
         }
       }, 20);
     },
-    [chapterScrollRatio, features],
+    [chapterScrollRatioRef, features],
   );
 
   const handleContentInteractionClick = useCallback(
@@ -496,7 +496,7 @@ export function ReaderView({
       )}
 
       <ReaderImmersionChrome
-        immersion={immersion} isPaginated={isPaginated} chapterIndex={chapterIndex}
+        immersion={immersion} isPaginated={isPaginated} immersiveHidden={immersiveHidden} chapterIndex={chapterIndex}
         totalChapters={chapters.length} nextChapterLabel={chapterNumbering.getChapterShortLabel(chapterIndex + 1)}
         nightDimPercent={settings.nightDimPercent} palette={palette}
         scrollContainerRef={scrollContainerRef} onUpdateSettings={handleUpdateSettings}
