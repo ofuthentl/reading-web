@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { useMemo, useState } from 'react';
 import { Award, Calendar, Download, Flame, Loader2, Sparkles, X } from 'lucide-react';
 import type { Book, ReadingProgress } from '@/types';
-import { useBodyScrollLock } from '@/hooks/useBodyScrollLock';
+import { ModalShell } from '@/components/ModalShell';
 import { type ReaderActivityReport, formatReadingDuration } from '@/lib/readingStreak';
 import {
   type WrappedPeriod,
@@ -43,20 +42,6 @@ export function ReadingWrappedModal({
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
 
-  useBodyScrollLock(open);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [onClose, open]);
-
   const summary = useMemo(
     () =>
       computeWrappedSummary({
@@ -72,7 +57,7 @@ export function ReadingWrappedModal({
     [activity, books, completedBooks, period, progress, readPages, readerLevel, shelfCovers],
   );
 
-  if (!open || typeof document === 'undefined') return null;
+  if (!open) return null;
 
   const maxMonthHours = Math.max(1, ...summary.monthlyHours.map((m) => m.hours));
 
@@ -89,25 +74,16 @@ export function ReadingWrappedModal({
     }
   };
 
-  return createPortal(
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Ofu's Library Wrapped — Tổng kết đọc sách"
-      onClick={onClose}
-      onKeyDown={(e) => {
-        if (e.key === 'Escape') {
-          e.stopPropagation();
-          onClose();
-        }
-      }}
-      className="fixed inset-0 z-[72] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+  return (
+    <ModalShell
+      open={open}
+      onClose={onClose}
+      closeDisabled={exporting}
+      ariaLabel="Ofu's Library Wrapped — Tổng kết đọc sách"
+      zIndexClass="z-[68]"
+      panelClassName="fade-in flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-amber-500/30 bg-[#0d111b] text-slate-100 shadow-2xl"
     >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="fade-in flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-amber-500/30 bg-[#0d111b] text-slate-100 shadow-2xl"
-      >
-        <div className="flex items-center justify-between gap-3 border-b border-white/10 px-5 py-4">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-white/10 px-5 py-4">
           <div className="flex items-center gap-2.5">
             <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400">
               <Sparkles className="h-4 w-4" />
@@ -140,16 +116,17 @@ export function ReadingWrappedModal({
 
             <button
               type="button"
+              disabled={exporting}
               onClick={onClose}
               aria-label="Đóng bảng Wrapped"
-              className="rounded-lg p-1.5 text-slate-400 hover:bg-white/10 hover:text-white"
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-white/10 hover:text-white disabled:opacity-40"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
 
-        <div className="scrollbar-thin flex-1 space-y-4 overflow-y-auto p-5">
+        <div className="scrollbar-thin min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div className="rounded-xl border border-white/10 bg-white/[0.04] p-3">
               <p className="text-[11px] text-slate-400">Thời lượng đọc</p>
@@ -255,7 +232,7 @@ export function ReadingWrappedModal({
           {exportError && <p className="text-xs text-red-400">{exportError}</p>}
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-white/[0.02] px-5 py-3.5">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-white/[0.02] px-5 py-3.5">
           <span className="text-xs text-slate-400">
             Tích luỹ toàn kho · LV.{summary.readerLevel} · ~{summary.readPages.toLocaleString('vi-VN')} trang đã đọc
           </span>
@@ -269,8 +246,6 @@ export function ReadingWrappedModal({
             <span>Tải ảnh Poster PNG</span>
           </button>
         </div>
-      </div>
-    </div>,
-    document.body,
+    </ModalShell>
   );
 }

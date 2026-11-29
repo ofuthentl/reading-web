@@ -1,8 +1,21 @@
-import { type CSSProperties, type ReactNode, useEffect, useRef } from 'react';
+import {
+  type CSSProperties,
+  type ClipboardEventHandler,
+  type KeyboardEventHandler,
+  type MouseEventHandler,
+  type ReactNode,
+  useEffect,
+  useRef,
+} from 'react';
 import { createPortal } from 'react-dom';
 import { useBodyScrollLock } from '@/hooks/useBodyScrollLock';
 
-const modalStack: symbol[] = [];
+interface ModalStackEntry {
+  id: symbol;
+  getPanel: () => HTMLDivElement | null;
+}
+
+const modalStack: ModalStackEntry[] = [];
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -31,6 +44,9 @@ export interface ModalShellProps {
   panelStyle?: CSSProperties;
   initialFocusRef?: React.RefObject<HTMLElement | null>;
   dataShortcutsModal?: boolean;
+  onPanelKeyDown?: KeyboardEventHandler<HTMLDivElement>;
+  onCopy?: ClipboardEventHandler<HTMLDivElement>;
+  onContextMenu?: MouseEventHandler<HTMLDivElement>;
   children: ReactNode;
 }
 
@@ -52,6 +68,9 @@ export function ModalShell({
   panelStyle,
   initialFocusRef,
   dataShortcutsModal = false,
+  onPanelKeyDown,
+  onCopy,
+  onContextMenu,
   children,
 }: ModalShellProps) {
   useBodyScrollLock(open);
@@ -67,12 +86,15 @@ export function ModalShell({
     if (!open || typeof document === 'undefined') return;
 
     const modalId = Symbol('modal-shell');
-    modalStack.push(modalId);
+    modalStack.push({
+      id: modalId,
+      getPanel: () => panelRef.current,
+    });
     const previousFocused =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
     const focusFrame = window.requestAnimationFrame(() => {
-      if (modalStack[modalStack.length - 1] !== modalId) return;
+      if (modalStack[modalStack.length - 1]?.id !== modalId) return;
       const panel = panelRef.current;
       if (!panel) return;
       const active = document.activeElement;
@@ -90,7 +112,7 @@ export function ModalShell({
     });
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (modalStack[modalStack.length - 1] !== modalId) return;
+      if (modalStack[modalStack.length - 1]?.id !== modalId) return;
 
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -129,11 +151,19 @@ export function ModalShell({
     return () => {
       window.cancelAnimationFrame(focusFrame);
       window.removeEventListener('keydown', handleKeyDown, true);
-      const idx = modalStack.lastIndexOf(modalId);
+      const idx = modalStack.findIndex((entry) => entry.id === modalId);
       if (idx >= 0) modalStack.splice(idx, 1);
+      // Lỗi #48: khôi phục focus cả khi đóng modal con về đúng nút trong modal cha đang ở đỉnh stack
       if (previousFocused && previousFocused.isConnected) {
         window.requestAnimationFrame(() => {
-          if (previousFocused.isConnected && modalStack.length === 0) {
+          if (!previousFocused.isConnected) return;
+          const topEntry = modalStack[modalStack.length - 1];
+          if (!topEntry) {
+            previousFocused.focus();
+            return;
+          }
+          const topPanel = topEntry.getPanel();
+          if (topPanel && topPanel.contains(previousFocused)) {
             previousFocused.focus();
           }
         });
@@ -151,6 +181,8 @@ export function ModalShell({
       aria-labelledby={ariaLabelledBy}
       aria-label={!ariaLabelledBy ? ariaLabel : undefined}
       {...(dataShortcutsModal ? { 'data-shortcuts-modal': 'true' } : {})}
+      onCopy={onCopy}
+      onContextMenu={onContextMenu}
       onMouseDown={(event) => {
         mouseDownOnBackdropRef.current = event.target === event.currentTarget;
       }}
@@ -170,6 +202,7 @@ export function ModalShell({
         tabIndex={-1}
         style={panelStyle}
         className={`outline-none ${panelClassName}`}
+        onKeyDown={onPanelKeyDown}
         onClick={(event) => event.stopPropagation()}
       >
         {children}

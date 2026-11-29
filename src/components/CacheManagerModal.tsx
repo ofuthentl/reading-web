@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   BookOpen,
@@ -12,8 +11,8 @@ import {
   X,
 } from 'lucide-react';
 import type { Book } from '@/types';
+import { ModalShell } from '@/components/ModalShell';
 import { formatBytes, isCloudMode } from '@/lib/api';
-import { useBodyScrollLock } from '@/hooks/useBodyScrollLock';
 import { getBookSortTitle } from '@/lib/bookMetadata';
 import {
   type IndexedDbCacheSummary,
@@ -65,22 +64,11 @@ export function CacheManagerModal({
     }
   }, []);
 
-  useBodyScrollLock(open);
-
   useEffect(() => {
     if (!open) return;
     setQuery('');
     void refreshStats();
   }, [open, refreshStats]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !busyAction) onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [busyAction, onClose, open]);
 
   const bookByFileKey = useMemo(() => {
     const map = new Map<string, Book>();
@@ -184,22 +172,18 @@ export function CacheManagerModal({
   const bookEntryCount = summary?.bookEntries.length ?? 0;
   const coverEntryCount = summary?.coverEntries.length ?? 0;
 
-  return createPortal(
-    <div
-      className="fixed inset-0 z-50 !m-0 flex items-center justify-center bg-black/60 p-3 backdrop-blur-sm sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="cache-manager-modal-title"
-      onClick={() => {
-        if (!busyAction) onClose();
-      }}
+  return (
+    <ModalShell
+      open
+      onClose={onClose}
+      closeDisabled={Boolean(busyAction)}
+      ariaLabelledBy="cache-manager-modal-title"
+      zIndexClass="z-50"
+      backdropClassName="items-center justify-center p-3 sm:p-4"
+      panelClassName="moonlit-card fade-in flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl dark:border-line-strong/70"
     >
-      <div
-        className="moonlit-card fade-in flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl dark:border-line-strong/70"
-        onClick={(e) => e.stopPropagation()}
-      >
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-line px-5 py-4">
           <div className="flex items-start gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-line bg-subtle text-accent">
               <Database className="h-5 w-5" />
@@ -243,7 +227,7 @@ export function CacheManagerModal({
 
         {/* Cảnh báo chế độ Local Dev */}
         {!isCloudMode && (
-          <div className="flex items-start gap-2 border-b border-amber-500/30 bg-amber-500/10 px-5 py-2.5 text-xs text-amber-800 dark:text-amber-200">
+          <div className="flex shrink-0 items-start gap-2 border-b border-amber-500/30 bg-amber-500/10 px-5 py-2.5 text-xs text-amber-800 dark:text-amber-200">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
             <p>
               Đang chạy chế độ <strong>Local Dev</strong>: tệp sách &amp; ảnh bìa trong IndexedDB là{' '}
@@ -254,7 +238,7 @@ export function CacheManagerModal({
         )}
 
         {/* Tổng quan 3 thẻ dung lượng */}
-        <div className="grid grid-cols-3 gap-2.5 border-b border-line bg-canvas/50 px-5 py-3.5">
+        <div className="grid shrink-0 grid-cols-3 gap-2.5 border-b border-line bg-canvas/50 px-5 py-3.5">
           <div className="rounded-xl border border-line bg-surface p-3">
             <p className="text-[11px] text-ink-muted">Tổng bộ nhớ đệm</p>
             <p className="mt-1 font-display text-base font-bold tabular-nums text-ink sm:text-lg">
@@ -418,7 +402,7 @@ export function CacheManagerModal({
         </div>
 
         {/* Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-canvas/60 px-5 py-3.5">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-line bg-canvas/60 px-5 py-3.5">
           <button
             type="button"
             disabled={!isCloudMode || Boolean(busyAction) || totalBytes === 0}
@@ -442,8 +426,6 @@ export function CacheManagerModal({
             Đóng
           </button>
         </div>
-      </div>
-    </div>,
-    document.body,
+    </ModalShell>
   );
 }

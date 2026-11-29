@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   ArrowUpRight,
   BookMarked,
@@ -11,7 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AuthRole, Book, HighlightColor, LibraryHighlightItem } from '@/types';
-import { useBodyScrollLock } from '@/hooks/useBodyScrollLock';
+import { ModalShell } from '@/components/ModalShell';
 import { isAuthError } from '@/lib/authSession';
 import {
   HIGHLIGHT_COLOR_OPTIONS,
@@ -45,7 +44,6 @@ export function QuoteVaultModal({
   const [colorFilter, setColorFilter] = useState<HighlightColor | 'all'>('all');
   const mountedRef = useRef(true);
   const protectCopy = sessionRole === 'guest';
-  useBodyScrollLock(open);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -75,18 +73,6 @@ export function QuoteVaultModal({
       });
     return () => controller.abort();
   }, [books, onApiError, open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [onClose, open]);
 
   const booksById = useMemo(() => {
     const map = new Map<string, Book>();
@@ -128,14 +114,20 @@ export function QuoteVaultModal({
     }
   };
 
-  if (!open || typeof document === 'undefined') return null;
+  if (!open) return null;
   const allowInputClipboard = (target: EventTarget | null) =>
     target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
 
-  return createPortal(
-    <div
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm sm:p-5"
-      onClick={onClose}
+  return (
+    <ModalShell
+      open={open}
+      onClose={onClose}
+      ariaLabel="Kho trích dẫn"
+      zIndexClass="z-[66]"
+      backdropClassName="items-center justify-center p-3 sm:p-5"
+      panelClassName={`flex max-h-[88dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-line bg-surface text-ink shadow-2xl ${
+        protectCopy ? 'select-none' : ''
+      }`}
       onCopy={
         protectCopy
           ? (e) => {
@@ -151,16 +143,7 @@ export function QuoteVaultModal({
           : undefined
       }
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Kho trích dẫn"
-        onClick={(e) => e.stopPropagation()}
-        className={`flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-line bg-surface text-ink shadow-2xl ${
-          protectCopy ? 'select-none' : ''
-        }`}
-      >
-        <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3.5 sm:px-5">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-line px-4 py-3.5 sm:px-5">
           <div className="flex items-center gap-2.5">
             <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-accent/15 text-accent">
               <BookMarked className="h-4 w-4" />
@@ -339,8 +322,6 @@ export function QuoteVaultModal({
             ))
           )}
         </div>
-      </div>
-    </div>,
-    document.body,
+    </ModalShell>
   );
 }

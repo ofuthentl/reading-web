@@ -1,5 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookMarked,
   BookOpen,
@@ -20,8 +19,8 @@ import type {
   ShelfGroup,
   ShelfRatingSummary,
 } from '@/types';
+import { ModalShell } from '@/components/ModalShell';
 import type { BookOpenJumpTarget } from '@/hooks/useBookReader';
-import { useBodyScrollLock } from '@/hooks/useBodyScrollLock';
 import { isAuthError } from '@/lib/authSession';
 import {
   PALETTE_GROUP_LABELS,
@@ -90,14 +89,10 @@ export function CommandPaletteModal({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
-  useBodyScrollLock(open);
-
   useEffect(() => {
     if (!open) return;
     setQuery('');
     setActiveIndex(0);
-    const focusRaf = window.requestAnimationFrame(() => inputRef.current?.focus());
-    return () => window.cancelAnimationFrame(focusRaf);
   }, [open]);
 
   useEffect(() => {
@@ -253,43 +248,38 @@ export function CommandPaletteModal({
     return sections;
   }, [results]);
 
-  if (!open || typeof document === 'undefined') return null;
+  if (!open) return null;
 
-  return createPortal(
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Tìm kiếm và điều khiển nhanh (Ctrl+K)"
-      onClick={onClose}
-      onKeyDown={(event) => {
-        if (event.key === 'Escape') {
-          event.preventDefault();
-          event.stopPropagation();
-          onClose();
-          return;
-        }
-        if (event.key === 'ArrowDown' && results.length > 0) {
-          event.preventDefault();
-          setActiveIndex((prev) => (prev + 1) % results.length);
-          return;
-        }
-        if (event.key === 'ArrowUp' && results.length > 0) {
-          event.preventDefault();
-          setActiveIndex((prev) => (prev - 1 + results.length) % results.length);
-          return;
-        }
-        if (event.key === 'Enter' && results.length > 0) {
-          event.preventDefault();
-          results[Math.min(activeIndex, results.length - 1)]?.onSelect();
-        }
-      }}
-      className="fixed inset-0 z-[75] flex items-start justify-center bg-black/60 px-3 pb-4 pt-[8vh] backdrop-blur-sm sm:px-4 sm:pt-[12vh]"
+  const handlePanelKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'ArrowDown' && results.length > 0) {
+      event.preventDefault();
+      setActiveIndex((prev) => (prev + 1) % results.length);
+      return;
+    }
+    if (event.key === 'ArrowUp' && results.length > 0) {
+      event.preventDefault();
+      setActiveIndex((prev) => (prev - 1 + results.length) % results.length);
+      return;
+    }
+    if (event.key === 'Enter' && results.length > 0) {
+      if (event.target instanceof HTMLButtonElement) return;
+      event.preventDefault();
+      results[Math.min(activeIndex, results.length - 1)]?.onSelect();
+    }
+  };
+
+  return (
+    <ModalShell
+      open={open}
+      onClose={onClose}
+      ariaLabel="Tìm kiếm và điều khiển nhanh (Ctrl+K)"
+      zIndexClass="z-[70]"
+      backdropClassName="items-start justify-center px-3 pb-4 pt-[8vh] sm:px-4 sm:pt-[12vh]"
+      panelClassName="moonlit-card fade-in flex max-h-[80dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-line bg-surface text-ink shadow-2xl dark:border-line-strong/80"
+      initialFocusRef={inputRef}
+      onPanelKeyDown={handlePanelKeyDown}
     >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="moonlit-card fade-in flex max-h-[80vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-line bg-surface text-ink shadow-2xl dark:border-line-strong/80"
-      >
-        <div className="flex items-center gap-2.5 border-b border-line px-4 py-3">
+        <div className="flex shrink-0 items-center gap-2.5 border-b border-line px-4 py-3">
           <Search className="h-4 w-4 shrink-0 text-accent" />
           <input
             ref={inputRef}
@@ -315,7 +305,7 @@ export function CommandPaletteModal({
           </kbd>
         </div>
 
-        <div ref={listRef} className="scrollbar-thin flex-1 overflow-y-auto p-2">
+        <div ref={listRef} className="scrollbar-thin min-h-0 flex-1 overflow-y-auto p-2">
           {groupedSections.length === 0 ? (
             <div className="px-4 py-10 text-center text-xs text-ink-muted">
               Không tìm thấy kết quả nào khớp với <strong className="text-ink">“{query}”</strong>.
@@ -337,6 +327,7 @@ export function CommandPaletteModal({
                           type="button"
                           data-palette-idx={flatIdx}
                           onMouseEnter={() => setActiveIndex(flatIdx)}
+                          onFocus={() => setActiveIndex(flatIdx)}
                           onClick={item.onSelect}
                           className={`flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left transition-colors ${
                             active
@@ -383,12 +374,10 @@ export function CommandPaletteModal({
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-line bg-canvas/60 px-4 py-2 text-[11px] text-ink-muted">
+        <div className="flex shrink-0 items-center justify-between border-t border-line bg-canvas/60 px-4 py-2 text-[11px] text-ink-muted">
           <span>↑↓ di chuyển · Enter mở · Esc đóng</span>
           <span className="hidden sm:inline">Hỗ trợ tiếng Việt không dấu &amp; tên Romaji/Nhật</span>
         </div>
-      </div>
-    </div>,
-    document.body,
+    </ModalShell>
   );
 }
