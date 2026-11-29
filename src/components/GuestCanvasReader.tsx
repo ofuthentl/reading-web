@@ -1,6 +1,6 @@
 import '@/styles/reader.css';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2, ShieldCheck } from 'lucide-react';
+import { Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
 import type {
   Book,
   Chapter,
@@ -47,6 +47,8 @@ export interface GuestCanvasReaderProps {
   allBooks?: Book[];
   tocChapters: GuestTocItem[];
   initialChapter?: { chapterIndex: number; data: GuestChapterPayload };
+  initialChapterRateLimited?: { retryAfterSec: number; message: string };
+  initialRateLimitRemaining?: number;
   watermarkLabel: string;
   initialProgress?: ReadingProgress;
   nextBook?: Book | null;
@@ -63,6 +65,8 @@ export function GuestCanvasReader({
   allBooks = [],
   tocChapters,
   initialChapter,
+  initialChapterRateLimited,
+  initialRateLimitRemaining,
   watermarkLabel,
   initialProgress,
   nextBook,
@@ -92,11 +96,12 @@ export function GuestCanvasReader({
   );
 
   const [streamTimerEnabled, setStreamTimerEnabled] = useState(false);
+  const [streamSaveBlocked, setStreamSaveBlocked] = useState(false);
 
   const {
     ctrl, chapterIndex, chapterScrollRatio, commitScrollRatio,
     paginatedStartRatio, searchTarget,
-    restoreTargetRatioRef, suppressSaveRef, overallPercent, computeBookPercent, syncChapterWords,
+    restoreTargetRatioRef, suppressSaveRef, rereadCountRef, overallPercent, computeBookPercent, syncChapterWords,
     computeRemainingEstimate, handleUpdateSettings,
     goToChapter, goPrevChapter, goNextChapter,
     handlePaginatedRatioChange, handleJumpToSearchResult, completeBook, restartBookReread,
@@ -108,6 +113,7 @@ export function GuestCanvasReader({
     isPaginated,
     blockCopyShortcuts: true,
     timerEnabled: streamTimerEnabled,
+    progressSaveDisabled: streamSaveBlocked,
     scrollContainerRef,
     paginatedRef,
     onUpdateSettings,
@@ -121,7 +127,9 @@ export function GuestCanvasReader({
   const expectedChapterId = currentTocItem?.id || '';
 
   const {
-    chapterData, loadingChapter, chapterError, chapterLocked, imageSizes, bitmapsRef, retryChapter,
+    chapterData, loadingChapter, chapterError, chapterLocked,
+    failedMediaIndices, mediaRateLimitedMessage, imageSizes, bitmapsRef,
+    retryChapter, retryFailedMedia,
   } = useGuestChapterStream({
     bookId: book.id,
     chapterIndex,
@@ -129,6 +137,8 @@ export function GuestCanvasReader({
     scrollRatio: chapterScrollRatio,
     isChapterLocked: Boolean(currentTocItem?.locked),
     initialChapter,
+    initialChapterRateLimited,
+    initialRateLimitRemaining,
     onApiError,
   });
 
@@ -146,7 +156,8 @@ export function GuestCanvasReader({
 
   useEffect(() => {
     setStreamTimerEnabled(canRunReadingTimer);
-  }, [canRunReadingTimer]);
+    setStreamSaveBlocked(isCurrentChapterLocked || Boolean(chapterError));
+  }, [canRunReadingTimer, chapterError, isCurrentChapterLocked]);
 
   const {
     tocOpen, setTocOpen, drawerTab, settingsOpen, setSettingsOpen,
@@ -233,7 +244,7 @@ export function GuestCanvasReader({
   });
 
   const handleScroll = useCallback(() => {
-    if (isPaginated) return;
+    if (isPaginated || isCurrentChapterLocked || Boolean(chapterError)) return;
     paintVisibleSlice();
     const el = scrollContainerRef.current;
     if (!el || !currentTocItem || !layout || !syncedChapterData) return;
@@ -256,14 +267,15 @@ export function GuestCanvasReader({
         totalChapters: tocChapters.length, scrollRatio: ratio, scrollTop: currentTop,
         completed: completedRef.current,
         bookPercent: computeBookPercent(chapterIndex, ratio, completedRef.current),
+        ...(rereadCountRef.current > 0 ? { rereadCount: rereadCountRef.current } : {}),
         updatedAt: Date.now(),
       },
       reachedEndOfBook,
     );
   }, [
-    chapterIndex, commitScrollRatio, completedRef, computeBookPercent, currentTocItem, isPaginated, layout,
-    paintVisibleSlice, queueProgressSave, suppressSaveRef,
-    syncedChapterData, tocChapters.length, updateImmersiveOnScroll,
+    chapterError, chapterIndex, commitScrollRatio, completedRef, computeBookPercent, currentTocItem,
+    isCurrentChapterLocked, isPaginated, layout, paintVisibleSlice, queueProgressSave, rereadCountRef,
+    suppressSaveRef, syncedChapterData, tocChapters.length, updateImmersiveOnScroll,
   ]);
   handleScrollRef.current = handleScroll;
 
@@ -349,6 +361,25 @@ export function GuestCanvasReader({
         onCloseSettings={() => setSettingsOpen(false)}
         onUpdateSettings={handleUpdateSettings}
       />
+
+      {failedMediaIndices.length > 0 && !isChapterLoading && !isCurrentChapterLocked && !chapterError && (
+        <div
+          role="status"
+          className={`fixed left-1/2 top-[calc(3.65rem+env(safe-area-inset-top,0px))] z-20 flex max-w-[calc(100vw-1.5rem)] -translate-x-1/2 items-center gap-2.5 rounded-full border px-3.5 py-1.5 text-xs shadow-lg backdrop-blur-md ${palette.panelBg} ${palette.border}`}
+        >
+          <span className="truncate opacity-90">
+            {mediaRateLimitedMessage || `${failedMediaIndices.length} minh hoạ bị gián đoạn`}
+          </span>
+          <button
+            type="button"
+            onClick={retryFailedMedia}
+            className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${palette.accentBg} ${palette.accentFg}`}
+          >
+            <RefreshCw className="h-3 w-3" />
+            <span>Tải lại ảnh bị gián đoạn</span>
+          </button>
+        </div>
+      )}
 
       {isChapterLoading ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center">

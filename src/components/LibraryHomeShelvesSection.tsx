@@ -71,19 +71,30 @@ export function LibraryHomeShelvesSection({
   onClearFilters,
 }: LibraryHomeShelvesSectionProps) {
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const visibleShelvesRef = useRef(visibleShelves);
+  visibleShelvesRef.current = visibleShelves;
+
+  // Lỗi #13: chỉ reset visibleShelfLimit khi bộ lọc/tập kệ thực sự đổi (bỏ visibleShelves khỏi deps & sort key chống co tụt khi bấm Đọc sau / Yêu thích / đọc sách quay ra)
   const shelvesSignature = useMemo(() => {
-    const first = visibleShelves[0]?.key ?? '';
-    const last = visibleShelves[visibleShelves.length - 1]?.key ?? '';
-    return `${isFiltering ? 'f' : 'a'}:${visibleShelves.length}:${first}:${last}`;
+    const sortedKeys = visibleShelves
+      .map((s) => s.key)
+      .sort()
+      .join('|');
+    return `${isFiltering ? 'f' : 'a'}:${visibleShelves.length}:${sortedKeys}`;
   }, [isFiltering, visibleShelves]);
 
   const [renderedShelfCount, setRenderedShelfCount] = useState(() =>
     computeNextHomeShelfCount(visibleShelves, 0, INITIAL_HOME_BOOK_BUDGET),
   );
+  const prevSignatureRef = useRef(shelvesSignature);
 
   useEffect(() => {
-    setRenderedShelfCount(computeNextHomeShelfCount(visibleShelves, 0, INITIAL_HOME_BOOK_BUDGET));
-  }, [shelvesSignature, visibleShelves]);
+    if (prevSignatureRef.current === shelvesSignature) return;
+    prevSignatureRef.current = shelvesSignature;
+    setRenderedShelfCount(
+      computeNextHomeShelfCount(visibleShelvesRef.current, 0, INITIAL_HOME_BOOK_BUDGET),
+    );
+  }, [shelvesSignature]);
 
   const effectiveShelfCount = Math.min(renderedShelfCount, visibleShelves.length);
   const hasMoreShelves = effectiveShelfCount < visibleShelves.length;
@@ -96,14 +107,14 @@ export function LibraryHomeShelvesSection({
       (entries) => {
         if (!entries.some((entry) => entry.isIntersecting)) return;
         setRenderedShelfCount((prev) =>
-          computeNextHomeShelfCount(visibleShelves, prev, NEXT_HOME_BOOK_BUDGET),
+          computeNextHomeShelfCount(visibleShelvesRef.current, prev, NEXT_HOME_BOOK_BUDGET),
         );
       },
       { rootMargin: '420px 0px' },
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [hasMoreShelves, visibleShelves]);
+  }, [hasMoreShelves]);
 
   const displayedShelves = useMemo(
     () => visibleShelves.slice(0, effectiveShelfCount),
@@ -112,6 +123,10 @@ export function LibraryHomeShelvesSection({
   const displayedBookCount = useMemo(
     () => displayedShelves.reduce((sum, s) => sum + s.books.length, 0),
     [displayedShelves],
+  );
+  const visibleBooksCount = useMemo(
+    () => visibleShelves.reduce((sum, s) => sum + s.books.length, 0),
+    [visibleShelves],
   );
 
   if (visibleShelves.length === 0) {
@@ -251,7 +266,7 @@ export function LibraryHomeShelvesSection({
         >
           <span>
             Đang hiển thị <strong className="text-ink">{effectiveShelfCount}</strong>/{visibleShelves.length} kệ (
-            <strong className="text-ink">{displayedBookCount}</strong>/{totalBooksCount} cuốn)
+            <strong className="text-ink">{displayedBookCount}</strong>/{visibleBooksCount} cuốn)
           </span>
           <div className="flex items-center gap-2">
             <button

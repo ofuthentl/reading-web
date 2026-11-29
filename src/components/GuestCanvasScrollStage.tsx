@@ -136,7 +136,7 @@ export function GuestCanvasScrollStage({
         else if (settings.sideTapNavigation && ratio > 0.84) onNextChapter();
         else if (immersiveHidden && ratio >= 0.22 && ratio <= 0.78) onRevealToolbar();
       }}
-      className={`scrollbar-thin min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain px-3.5 pb-[calc(2.5rem+env(safe-area-inset-bottom))] pt-16 transition-all sm:px-7 sm:pb-[calc(2.5rem+env(safe-area-inset-bottom))] sm:pt-[4.5rem] ${
+      className={`scrollbar-thin min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain px-3.5 pb-[calc(2.5rem+env(safe-area-inset-bottom))] pt-[calc(4rem+env(safe-area-inset-top,0px))] transition-all sm:px-7 sm:pb-[calc(2.5rem+env(safe-area-inset-bottom))] sm:pt-[calc(4.5rem+env(safe-area-inset-top,0px))] ${
         pageHidden ? 'blur-lg' : ''
       }`}
     >

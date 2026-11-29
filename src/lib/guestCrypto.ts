@@ -82,6 +82,18 @@ async function decryptChapterEnvelope(
   }
 }
 
+export interface GuestInitialChapterRateLimitInfo {
+  retryAfterSec: number;
+  message: string;
+}
+
+function parseRateLimitRemainingHeader(headers: Headers): number | null {
+  const raw = headers.get('X-RateLimit-Remaining');
+  if (raw === null || raw.trim() === '') return null;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
 export async function fetchGuestBookToc(
   bookId: string,
   signal?: AbortSignal,
@@ -91,6 +103,8 @@ export async function fetchGuestBookToc(
   watermarkLabel: string;
   chapters: GuestTocItem[];
   initialChapter?: { chapterIndex: number; data: GuestChapterPayload };
+  initialChapterRateLimited?: GuestInitialChapterRateLimitInfo;
+  rateLimitRemaining?: number;
 }> {
   if (!isCloudMode) {
     throw new Error('Chế độ khách yêu cầu kết nối Cloudflare Worker.');
@@ -111,11 +125,13 @@ export async function fetchGuestBookToc(
     `/api/guest/books/${encodeURIComponent(bookId)}/toc${qs ? `?${qs}` : ''}`,
     { signal },
   );
+  const rateLimitRemaining = parseRateLimitRemainingHeader(res.headers);
   const body = (await res.json().catch(() => ({}))) as {
     bookId?: string;
     watermarkLabel?: string;
     chapters?: GuestTocItem[];
     initialChapter?: { chapterIndex?: number; iv?: string; nonce?: string; data?: string };
+    initialChapterRateLimited?: { retryAfterSec?: number; message?: string };
     error?: string;
   };
   if (!res.ok || !Array.isArray(body.chapters)) {
@@ -144,11 +160,27 @@ export async function fetchGuestBookToc(
     }
   }
 
+  const rawRateLimited = body.initialChapterRateLimited;
+  const initialChapterRateLimited: GuestInitialChapterRateLimitInfo | undefined =
+    rawRateLimited && typeof rawRateLimited.message === 'string' && rawRateLimited.message.trim()
+      ? {
+          retryAfterSec:
+            typeof rawRateLimited.retryAfterSec === 'number' &&
+            Number.isFinite(rawRateLimited.retryAfterSec) &&
+            rawRateLimited.retryAfterSec > 0
+              ? Math.ceil(rawRateLimited.retryAfterSec)
+              : 6,
+          message: rawRateLimited.message.trim(),
+        }
+      : undefined;
+
   return {
     bookId: body.bookId || bookId,
     watermarkLabel: body.watermarkLabel || 'Guest',
     chapters: body.chapters,
     ...(initialChapter ? { initialChapter } : {}),
+    ...(initialChapterRateLimited ? { initialChapterRateLimited } : {}),
+    ...(rateLimitRemaining !== null ? { rateLimitRemaining } : {}),
   };
 }
 
@@ -192,11 +224,15 @@ export async function fetchGuestChapterDecrypted(
   bookId: string,
   chapterIndex: number,
   signal?: AbortSignal,
+  onRateLimitRemaining?: (remainingTokens: number) => void,
 ): Promise<GuestChapterPayload> {
   const res = await apiFetch(
     `/api/guest/books/${encodeURIComponent(bookId)}/chapters/${chapterIndex}`,
     { signal },
   );
+  const remaining = parseRateLimitRemainingHeader(res.headers);
+  if (remaining !== null) onRateLimitRemaining?.(remaining);
+
   const body = (await res.json().catch(() => ({}))) as {
     iv?: string;
     nonce?: string;
@@ -223,11 +259,15 @@ export async function fetchGuestMediaBitmap(
   bookId: string,
   mediaIndex: number,
   signal?: AbortSignal,
+  onRateLimitRemaining?: (remainingTokens: number) => void,
 ): Promise<ImageBitmap> {
   const res = await apiFetch(
     `/api/guest/books/${encodeURIComponent(bookId)}/media/${mediaIndex}`,
     { signal },
   );
+  const remaining = parseRateLimitRemainingHeader(res.headers);
+  if (remaining !== null) onRateLimitRemaining?.(remaining);
+
   if (!res.ok) {
     const errBody = (await res.json().catch(() => ({}))) as { error?: string };
     const err = new Error(errBody.error || 'Không thể tải minh hoạ chương.') as Error & {

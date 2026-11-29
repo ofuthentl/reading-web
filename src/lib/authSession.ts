@@ -3,6 +3,28 @@ import { clearLibraryStateCache } from '@/lib/libraryStateCache';
 
 const API_BASE = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
 const TOKEN_STORAGE_KEY = 'arcane-library-auth-token';
+const AUTH_NOTICE_STORAGE_KEY = 'arcane-library-auth-notice';
+
+export function savePendingAuthNotice(message: string): void {
+  const clean = message.trim().slice(0, 280);
+  if (!clean) return;
+  try {
+    sessionStorage.setItem(AUTH_NOTICE_STORAGE_KEY, clean);
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+export function consumePendingAuthNotice(): string | null {
+  try {
+    const raw = sessionStorage.getItem(AUTH_NOTICE_STORAGE_KEY);
+    if (!raw) return null;
+    sessionStorage.removeItem(AUTH_NOTICE_STORAGE_KEY);
+    return raw.trim() || null;
+  } catch {
+    return null;
+  }
+}
 
 export const isMissingProductionApi = !import.meta.env.DEV && !API_BASE;
 export const isLocalDevMode = import.meta.env.DEV && !API_BASE;
@@ -144,7 +166,9 @@ export async function apiFetch(path: string, init: RequestInit = {}): Promise<Re
   if (response.status === 401) {
     setAuthToken(null);
     const body = (await response.json().catch(() => ({}))) as { error?: string };
-    throw new ApiAuthError(body.error || 'Vui lòng đăng nhập lại.');
+    const message = body.error || 'Vui lòng đăng nhập lại.';
+    savePendingAuthNotice(message);
+    throw new ApiAuthError(message);
   }
   return response;
 }
@@ -178,6 +202,7 @@ export async function loginWithPasscode(passcode: string): Promise<AuthSessionIn
     throw new Error(body.error || 'Đăng nhập thất bại.');
   }
   setAuthToken(body.token);
+  consumePendingAuthNotice();
   const parsed = parseTokenSession(body.token);
   return {
     role: body.role === 'guest' ? 'guest' : (parsed?.role ?? 'owner'),

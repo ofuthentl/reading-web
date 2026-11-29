@@ -72,7 +72,7 @@ export function ReaderView({
   const {
     ctrl, chapterIndex, chapterScrollRatio, chapterScrollRatioRef, commitScrollRatio,
     paginatedStartRatio, searchTarget,
-    restoreTargetRatioRef, suppressSaveRef, overallPercent, computeBookPercent, syncChapterWords,
+    restoreTargetRatioRef, suppressSaveRef, rereadCountRef, overallPercent, computeBookPercent, syncChapterWords,
     computeRemainingEstimate, handleUpdateSettings,
     goToChapter, goPrevChapter, goNextChapter,
     handlePaginatedRatioChange, handleJumpToSearchResult, completeBook, restartBookReread,
@@ -215,37 +215,49 @@ export function ReaderView({
         scrollTop: currentTop,
         completed: completedRef.current,
         bookPercent: computeBookPercent(chapterIndex, ratio, completedRef.current),
+        ...(rereadCountRef.current > 0 ? { rereadCount: rereadCountRef.current } : {}),
         updatedAt: Date.now(),
       },
       reachedEndOfBook,
     );
   }, [
     chapterIndex, chapters.length, commitScrollRatio, completedRef, computeBookPercent, currentChapter,
-    hasPendingLazyMedia, isPaginated, queueProgressSave,
+    hasPendingLazyMedia, isPaginated, queueProgressSave, rereadCountRef,
     suppressSaveRef, updateImmersiveOnScroll,
   ]);
   handleScrollRef.current = handleScroll;
 
   const typographyKey = `${settings.width}:${settings.font}:${settings.fontWeight}:${settings.fontSizePx}:${settings.lineHeight}:${settings.textAlign}:${settings.paragraphIndent}:${settings.paragraphSpacing}`;
+  const lastRestoredChapterIdRef = useRef<string | null>(null);
 
   useLayoutEffect(() => {
     if (isPaginated || !currentChapterId || !scrollContainerRef.current) return;
+    const elNow = scrollContainerRef.current;
     if (hasPendingLazyMedia) {
       suppressSaveRef.current = true;
-      if ((restoreTargetRatioRef.current ?? 0) === 0) {
-        scrollContainerRef.current.scrollTop = 0;
+      if (lastRestoredChapterIdRef.current !== currentChapterId && (restoreTargetRatioRef.current ?? 0) === 0) {
+        elNow.scrollTop = 0;
         lastScrollTopRef.current = 0;
       }
-      return () => {
-        suppressSaveRef.current = false;
-      };
+      lastRestoredChapterIdRef.current = currentChapterId;
+      return () => { suppressSaveRef.current = false; };
     }
     if (searchTarget && searchTarget.chapterIndex === chapterIndex && appliedSearchNonceRef.current !== searchTarget.nonce) {
+      lastRestoredChapterIdRef.current = currentChapterId;
       restoreTargetRatioRef.current = null;
       suppressSaveRef.current = false;
       return;
     }
     const targetRatio = restoreTargetRatioRef.current ?? 0;
+    const alreadyScrolled = lastRestoredChapterIdRef.current === currentChapterId && targetRatio === 0 && elNow.scrollTop > 24;
+    lastRestoredChapterIdRef.current = currentChapterId;
+    // Vá #41: nếu người dùng đã chủ động cuộn xuống trước khi ảnh hydrate xong thì không kéo ngược về đầu trang
+    if (alreadyScrolled) {
+      restoreTargetRatioRef.current = null;
+      suppressSaveRef.current = false;
+      handleScrollRef.current();
+      return;
+    }
     suppressSaveRef.current = true;
 
     let frame = 0;

@@ -120,7 +120,7 @@ export function ReaderDomScrollStage({
         else if (settings.sideTapNavigation && ratio > 0.84) onNextChapter();
         else if (immersiveHidden && ratio >= 0.22 && ratio <= 0.78) onRevealToolbar();
       }}
-      className="scrollbar-thin min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain px-4 pb-[calc(2.5rem+env(safe-area-inset-bottom))] pt-[4.75rem] sm:px-8 sm:pb-[calc(3rem+env(safe-area-inset-bottom))] sm:pt-20"
+      className="scrollbar-thin min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain px-4 pb-[calc(2.5rem+env(safe-area-inset-bottom))] pt-[calc(4.75rem+env(safe-area-inset-top,0px))] sm:px-8 sm:pb-[calc(3rem+env(safe-area-inset-bottom))] sm:pt-[calc(5rem+env(safe-area-inset-top,0px))]"
     >
       {currentChapter && (
         <article

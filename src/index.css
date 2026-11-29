@@ -233,14 +233,6 @@
     background-color: rgba(180, 192, 210, 0.28);
   }
 
-  .text-crimson-accent {
-    color: rgb(var(--color-crimson));
-  }
-
-  .bg-crimson-accent {
-    background-color: rgb(var(--color-crimson));
-  }
-
   .editorial-rank-num {
     color: rgba(255, 255, 255, 0.1);
     -webkit-text-stroke: 1.15px rgba(255, 255, 255, 0.92);

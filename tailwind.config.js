@@ -25,6 +25,7 @@ export default {
           hover: 'rgb(var(--color-accent-hover) / <alpha-value>)',
           foreground: 'rgb(var(--color-accent-fg) / <alpha-value>)',
         },
+        'crimson-accent': 'rgb(var(--color-crimson) / <alpha-value>)',
       },
       fontFamily: {
         sans: ['"Be Vietnam Pro"', 'system-ui', '-apple-system', '"Segoe UI"', 'sans-serif'],

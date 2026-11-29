@@ -226,8 +226,15 @@ export function useGuestCanvasViewport({
     el.scrollTop = Math.round(maxScroll * restoreTargetRatioRef.current);
     lastScrollTopRef.current = el.scrollTop;
     restoreTargetRatioRef.current = null;
-    suppressSaveRef.current = false;
     paintVisibleSlice();
+    // Giữ cờ chặn sự kiện cuộn qua khung rAF kế tiếp để browser kịp xả sự kiện scroll của lần khôi phục (vá #32)
+    const raf = requestAnimationFrame(() => {
+      suppressSaveRef.current = false;
+    });
+    return () => {
+      cancelAnimationFrame(raf);
+      suppressSaveRef.current = false;
+    };
   }, [
     isChapterSynced,
     isPaginated,

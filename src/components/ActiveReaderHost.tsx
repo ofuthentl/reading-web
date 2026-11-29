@@ -127,6 +127,8 @@ export function ActiveReaderHost({
               allBooks={books}
               tocChapters={guestSession.chapters}
               initialChapter={guestSession.initialChapter}
+              initialChapterRateLimited={guestSession.initialChapterRateLimited}
+              initialRateLimitRemaining={guestSession.initialRateLimitRemaining}
               watermarkLabel={
                 session.watermarkLabel || guestSession.watermarkLabel || 'Guest'
               }

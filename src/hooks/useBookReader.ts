@@ -22,6 +22,8 @@ export interface GuestReaderSessionState {
   chapters: GuestTocItem[];
   watermarkLabel: string;
   initialChapter?: { chapterIndex: number; data: GuestChapterPayload };
+  initialChapterRateLimited?: { retryAfterSec: number; message: string };
+  initialRateLimitRemaining?: number;
 }
 
 export interface BookOpenJumpTarget {
@@ -201,6 +203,12 @@ export function useBookReader({
             chapters: toc.chapters,
             watermarkLabel: toc.watermarkLabel,
             initialChapter: toc.initialChapter,
+            ...(toc.initialChapterRateLimited
+              ? { initialChapterRateLimited: toc.initialChapterRateLimited }
+              : {}),
+            ...(typeof toc.rateLimitRemaining === 'number'
+              ? { initialRateLimitRemaining: toc.rateLimitRemaining }
+              : {}),
           });
           setInitialJump(jumpTarget ? { bookId: book.id, ...jumpTarget } : null);
           setActiveBook(book);

@@ -57,6 +57,7 @@ export async function tryHandleGuestRoutes(
       rawIncludeIdx !== null && /^\d+$/.test(rawIncludeIdx) ? Number(rawIncludeIdx) : undefined;
     const includeChapterId = url.searchParams.get('includeChapterId')?.trim() || undefined;
     try {
+      let remainingTokens: number | null = null;
       const toc = await getGuestBookToc(
         env,
         auth,
@@ -68,6 +69,9 @@ export async function tryHandleGuestRoutes(
               onRateLimited: () => {
                 scheduleUsageEvent(ctx, env.DB, { metric: 'rate_limit_hits' });
               },
+              onRateLimitRemaining: (rem) => {
+                remainingTokens = rem;
+              },
             }
           : undefined,
       );
@@ -78,7 +82,12 @@ export async function tryHandleGuestRoutes(
           readerRole: auth.role,
         });
       }
-      return jsonResponse(toc, 200, origin);
+      return jsonResponse(
+        toc,
+        200,
+        origin,
+        remainingTokens !== null ? { 'X-RateLimit-Remaining': String(remainingTokens) } : undefined,
+      );
     } catch (err) {
       handleGuestRouteError(err);
       throw err;
@@ -101,18 +110,29 @@ export async function tryHandleGuestRoutes(
   const guestChapterMatch = normalizedPath.match(/^\/api\/guest\/books\/([^/]+)\/chapters\/(\d+)$/);
   if (guestChapterMatch) {
     try {
+      let remainingTokens: number | null = null;
       const chapter = await getGuestEncryptedChapter(
         env,
         auth,
         guestChapterMatch[1],
         Number(guestChapterMatch[2]),
+        {
+          onRateLimitRemaining: (rem) => {
+            remainingTokens = rem;
+          },
+        },
       );
       scheduleUsageEvent(ctx, env.DB, {
         metric: 'guest_chapter_reads',
         readerScope: auth.role === 'owner' ? 'owner' : `guest:${auth.userId}`,
         readerRole: auth.role,
       });
-      return jsonResponse(chapter, 200, origin);
+      return jsonResponse(
+        chapter,
+        200,
+        origin,
+        remainingTokens !== null ? { 'X-RateLimit-Remaining': String(remainingTokens) } : undefined,
+      );
     } catch (err) {
       handleGuestRouteError(err);
       throw err;

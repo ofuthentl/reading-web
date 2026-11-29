@@ -28,6 +28,7 @@ import {
 import {
   DEFAULT_OWNER_SESSION,
   apiFetch,
+  consumePendingAuthNotice,
   inspectStoredSession,
   isAuthError,
   setAuthToken,
@@ -63,7 +64,12 @@ export function AuthGate({ onAuthenticated, authReason, theme, onCycleTheme }: A
   const [passcode, setPasscode] = useState('');
   const [showCode, setShowCode] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(authReason ?? null);
+  const pendingNoticeRef = useRef<string | null>(null);
+  if (pendingNoticeRef.current === null && !authReason) {
+    pendingNoticeRef.current = consumePendingAuthNotice() ?? '';
+  }
+  const initialNotice = authReason || pendingNoticeRef.current || null;
+  const [errorMessage, setErrorMessage] = useState<string | null>(initialNotice);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
   const verifySeqRef = useRef(0);
@@ -102,7 +108,8 @@ export function AuthGate({ onAuthenticated, authReason, theme, onCycleTheme }: A
 
     const currentRoute = getCurrentGateRoute();
     setStatus('checking');
-    setErrorMessage(authReason ?? null);
+    const persistedNotice = authReason || pendingNoticeRef.current || null;
+    setErrorMessage(persistedNotice);
 
     try {
       const health = await checkHealth(controller.signal);
@@ -177,14 +184,14 @@ export function AuthGate({ onAuthenticated, authReason, theme, onCycleTheme }: A
       }
 
       // Cho phép tự khôi phục phiên đang hoạt động trên cả '/', '/locked' và '/entrance'
-      if (stored.status === 'active' && !authReason) {
+      if (stored.status === 'active' && !persistedNotice) {
         replaceGateRoute('root');
         onAuthenticated(stored.session);
         return;
       }
 
       if (currentRoute === 'root') {
-        if (stored.status === 'expired' && !authReason) {
+        if (stored.status === 'expired' && !persistedNotice) {
           setErrorMessage(
             stored.role === 'guest'
               ? 'Phiên đọc sách 24 giờ đã khép lại. Hãy nhận chìa khoá mới từ kênh Discord khi bạn muốn quay lại.'
@@ -473,7 +480,6 @@ export function AuthGate({ onAuthenticated, authReason, theme, onCycleTheme }: A
                         !event.altKey
                       ) {
                         event.preventDefault();
-                        setErrorMessage(null);
                         navigateGateRoute('entrance');
                       }
                     }}

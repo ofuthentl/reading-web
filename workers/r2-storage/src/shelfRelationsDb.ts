@@ -103,7 +103,7 @@ export async function loadVisibleShelfRelations(
     .prepare(
       `SELECT source_shelf_key, target_shelf_key, relation_type, created_at
        FROM shelf_relations
-       ORDER BY created_at ASC`,
+       ORDER BY created_at DESC`,
     )
     .all<ShelfRelationRow>();
 

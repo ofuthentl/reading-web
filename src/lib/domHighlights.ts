@@ -1,5 +1,6 @@
 import type { BookHighlight, HighlightLocator } from '@/types';
 import {
+  DOM_BLOCK_BOUNDARY_TAGS,
   extractRangeTextExcludingRuby,
   isInsideRubyAnnotation,
 } from '@/lib/rubyText';
@@ -12,26 +13,6 @@ export interface SelectionHighlightDraft {
 }
 
 const LEAF_BLOCK_SELECTOR = 'p, li, blockquote, h1, h2, h3, h4, h5, h6, figcaption, pre, td, th, div';
-
-const BLOCK_BOUNDARY_TAGS = new Set([
-  'P',
-  'DIV',
-  'LI',
-  'BLOCKQUOTE',
-  'H1',
-  'H2',
-  'H3',
-  'H4',
-  'H5',
-  'H6',
-  'TR',
-  'TD',
-  'TH',
-  'FIGCAPTION',
-  'PRE',
-  'SECTION',
-  'ARTICLE',
-]);
 
 function collectLeafBlocks(contentRoot: Element): HTMLElement[] {
   const all = Array.from(contentRoot.querySelectorAll<HTMLElement>(LEAF_BLOCK_SELECTOR));
@@ -108,7 +89,7 @@ interface TextNodeSlice {
 function findEnclosingBlock(node: Node, stopAt: Element): Element | null {
   let cur: Element | null = node.parentElement;
   while (cur && cur !== stopAt) {
-    if (BLOCK_BOUNDARY_TAGS.has(cur.tagName)) return cur;
+    if (DOM_BLOCK_BOUNDARY_TAGS.has(cur.tagName.toUpperCase())) return cur;
     cur = cur.parentElement;
   }
   return stopAt;

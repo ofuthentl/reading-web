@@ -78,10 +78,11 @@ export function ReaderTopBar({
 }: ReaderTopBarProps) {
   return (
     <header
-      className={`fixed inset-x-0 top-0 ${palette.headerBg} ${palette.border} z-30 flex h-[3.25rem] shrink-0 items-center justify-between border-b px-3 backdrop-blur-md transition-transform duration-200 sm:px-5 ${
+      className={`fixed inset-x-0 top-0 ${palette.headerBg} ${palette.border} z-30 shrink-0 border-b pt-[env(safe-area-inset-top,0px)] backdrop-blur-md transition-transform duration-200 ${
         immersiveHidden ? '-translate-y-full pointer-events-none' : 'translate-y-0'
       }`}
     >
+      <div className="relative flex h-[3.25rem] w-full items-center justify-between px-3 sm:px-5">
       <div className="flex min-w-0 items-center gap-1 sm:gap-2">
         <button
           type="button"
@@ -226,6 +227,7 @@ export function ReaderTopBar({
           />
         </Suspense>
       )}
+      </div>
     </header>
   );
 }

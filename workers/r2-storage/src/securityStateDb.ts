@@ -31,10 +31,20 @@ export function clearOwnerMinIatCache(db?: D1Database): void {
   }
 }
 
-export async function getOwnerMinIat(db: D1Database, nowMs = Date.now()): Promise<number> {
-  const cached = minIatCacheByDb.get(db);
-  if (cached && nowMs - cached.fetchedAt < OWNER_MIN_IAT_CACHE_TTL_MS) {
-    return cached.minIat;
+export function invalidateOwnerMinIatCache(db?: D1Database): void {
+  clearOwnerMinIatCache(db);
+}
+
+export async function getOwnerMinIat(
+  db: D1Database,
+  nowMs = Date.now(),
+  options?: { bypassCache?: boolean },
+): Promise<number> {
+  if (!options?.bypassCache) {
+    const cached = minIatCacheByDb.get(db);
+    if (cached && nowMs - cached.fetchedAt < OWNER_MIN_IAT_CACHE_TTL_MS) {
+      return cached.minIat;
+    }
   }
 
   await ensureSecurityStateTable(db);
@@ -53,7 +63,7 @@ export async function getOwnerMinIat(db: D1Database, nowMs = Date.now()): Promis
 /**
  * Đẩy mốc `owner_min_iat` tăng nghiêm ngặt lên sau thời điểm hiện tại (`nowMs + 1`)
  * để mọi token Admin đã cấp trước đó (`iat < owner_min_iat`) đều bị từ chối `401` ngay lập tức,
- * đồng thời cập nhật nóng cache của isolate hiện tại.
+ * đồng thời vô hiệu hoá & làm mới cache của isolate hiện tại.
  */
 export async function revokeOwnerSessionsBefore(
   db: D1Database,
@@ -69,17 +79,24 @@ export async function revokeOwnerSessionsBefore(
       : 0;
   const nextMinIat = Math.max(Math.floor(nowMs) + 1, prevMinIat + 1);
 
-  await db
+  const row = await db
     .prepare(
       `INSERT INTO app_security_state (id, owner_min_iat, updated_at)
        VALUES (1, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          owner_min_iat = MAX(owner_min_iat, excluded.owner_min_iat),
-         updated_at = excluded.updated_at`,
+         updated_at = excluded.updated_at
+       RETURNING owner_min_iat`,
     )
     .bind(nextMinIat, Math.floor(nowMs))
-    .run();
+    .first<{ owner_min_iat: number | null }>();
 
-  minIatCacheByDb.set(db, { minIat: nextMinIat, fetchedAt: Math.floor(nowMs) });
-  return nextMinIat;
+  const persistedMinIat =
+    typeof row?.owner_min_iat === 'number' && Number.isFinite(row.owner_min_iat)
+      ? Math.max(nextMinIat, Math.floor(row.owner_min_iat))
+      : nextMinIat;
+
+  invalidateOwnerMinIatCache(db);
+  minIatCacheByDb.set(db, { minIat: persistedMinIat, fetchedAt: Math.floor(nowMs) });
+  return persistedMinIat;
 }

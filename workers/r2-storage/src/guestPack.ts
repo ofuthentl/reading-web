@@ -154,6 +154,7 @@ export async function getGuestBookToc(
     includeChapterIndex?: number;
     includeChapterId?: string;
     onRateLimited?: () => void;
+    onRateLimitRemaining?: (remainingTokens: number) => void;
   },
 ) {
   if (!isValidId(bookId)) throw new HttpError('ID sách không hợp lệ.', 400);
@@ -175,9 +176,13 @@ export async function getGuestBookToc(
     };
   });
 
-  // QĐ-3A: đính kèm sẵn chương mở đầu đã mã hoá ngay trong phản hồi /toc (cắt 2 vòng mạng → 1 vòng)
+  // QĐ-3A + QĐ-4A (D-047, Lỗi #7): đính kèm sẵn chương mở đầu đã mã hoá ngay trong phản hồi /toc;
+  // nếu gặp 429 thì trả rõ `initialChapterRateLimited` thay vì nuốt im lặng (tránh phạt đúp 2x)
   let initialChapter:
     | { chapterIndex: number; iv: string; nonce: string; data: string }
+    | undefined;
+  let initialChapterRateLimited:
+    | { retryAfterSec: number; message: string }
     | undefined;
   const wantsInitial =
     options?.includeChapterIndex !== undefined || Boolean(options?.includeChapterId);
@@ -201,12 +206,13 @@ export async function getGuestBookToc(
     if (targetIdx >= 0 && manifest.chapters[targetIdx]) {
       try {
         if (auth.role === 'guest') {
-          await consumeGuestRateToken(env.DB, auth.userId, {
+          const { remainingTokens } = await consumeGuestRateToken(env.DB, auth.userId, {
             cost: 1,
             trackStrikes: true,
             tooFastMessage: (waitSec) =>
               `Bạn đang chuyển chương liên tục quá nhanh. Vui lòng đợi khoảng ${waitSec} giây rồi thử lại.`,
           });
+          options?.onRateLimitRemaining?.(remainingTokens);
         }
         const encrypted = await buildEncryptedChapterPayload(
           env,
@@ -224,8 +230,19 @@ export async function getGuestBookToc(
         }
         if (err instanceof HttpError && err.status === 429) {
           options?.onRateLimited?.();
+          const remainingHeader = Number(err.extraHeaders?.['X-RateLimit-Remaining']);
+          options?.onRateLimitRemaining?.(
+            Number.isFinite(remainingHeader) ? Math.max(0, remainingHeader) : 0,
+          );
+          const retryAfterRaw = Number(err.extraHeaders?.['Retry-After']);
+          initialChapterRateLimited = {
+            retryAfterSec:
+              Number.isFinite(retryAfterRaw) && retryAfterRaw > 0
+                ? Math.ceil(retryAfterRaw)
+                : 6,
+            message: err.message,
+          };
         }
-        // Bỏ qua gọn lỗi 429/lỗi tạm khi đính kèm initialChapter để /toc vẫn trả mục lục và client xử lý lỗi chương chuẩn
       }
     }
   }
@@ -235,6 +252,7 @@ export async function getGuestBookToc(
     watermarkLabel: auth.watermarkLabel ?? 'Ofu Library',
     chapters,
     ...(initialChapter ? { initialChapter } : {}),
+    ...(initialChapterRateLimited ? { initialChapterRateLimited } : {}),
   };
 }
 
@@ -243,6 +261,9 @@ export async function getGuestEncryptedChapter(
   auth: AuthContext,
   bookId: string,
   chapterIndex: number,
+  options?: {
+    onRateLimitRemaining?: (remainingTokens: number) => void;
+  },
 ) {
   if (!isValidId(bookId)) throw new HttpError('ID sách không hợp lệ.', 400);
   if (!Number.isInteger(chapterIndex) || chapterIndex < 0) {
@@ -265,12 +286,13 @@ export async function getGuestEncryptedChapter(
   }
 
   if (auth.role === 'guest') {
-    await consumeGuestRateToken(env.DB, auth.userId, {
+    const { remainingTokens } = await consumeGuestRateToken(env.DB, auth.userId, {
       cost: 1,
       trackStrikes: true,
       tooFastMessage: (waitSec) =>
         `Bạn đang chuyển chương liên tục quá nhanh. Vui lòng đợi khoảng ${waitSec} giây rồi thử lại.`,
     });
+    options?.onRateLimitRemaining?.(remainingTokens);
   }
 
   return buildEncryptedChapterPayload(env, auth, bookId, packKey, chapterMeta, chapterIndex);
@@ -295,13 +317,15 @@ export async function getGuestEncryptedMediaResponse(
   if (!mediaMeta) throw new HttpError('Không tìm thấy ảnh minh hoạ.', 404);
   if (!fileKey) throw new HttpError('Không tìm thấy tệp sách gốc.', 404);
 
+  let remainingTokens: number | null = null;
   if (auth.role === 'guest') {
-    await consumeGuestRateToken(env.DB, auth.userId, {
+    const consumed = await consumeGuestRateToken(env.DB, auth.userId, {
       cost: 0.2,
       trackStrikes: false,
       tooFastMessage: (waitSec) =>
         `Bạn đang tải ảnh minh hoạ quá nhanh. Vui lòng đợi khoảng ${waitSec} giây rồi thử lại.`,
     });
+    remainingTokens = consumed.remainingTokens;
     if (lockedChapterKeys.size > 0) {
       await assertGuestMediaInUnlockedChaptersFast(
         env.BOOKS_BUCKET,
@@ -337,6 +361,9 @@ export async function getGuestEncryptedMediaResponse(
     'X-Guest-Nonce': encrypted.nonceHex,
     'X-Guest-Mime': mediaMeta.mime,
   });
+  if (remainingTokens !== null) {
+    headers.set('X-RateLimit-Remaining', String(remainingTokens));
+  }
   applySecurityHeaders(headers);
   corsApply(headers);
   return new Response(encrypted.ciphertext, { status: 200, headers });

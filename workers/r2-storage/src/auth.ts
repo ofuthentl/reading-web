@@ -311,9 +311,10 @@ export async function authenticatePasscodeOrKey(
     throw new HttpError('Vui lòng nhập chìa khoá truy cập hoặc mật mã.', 400);
   }
 
-  // Always check Admin passcode first in constant time
+  // Always check Admin passcode first in constant time (Lỗi #51: ép iat > owner_min_iat chống lệch đồng hồ cùng ms)
   if (await timingSafeEqual(trimmed, expectedPasscode)) {
-    return createAuthToken(env);
+    const minIat = await getOwnerMinIat(db, Date.now(), { bypassCache: true }).catch(() => 0);
+    return createAuthToken(env, Math.max(Date.now(), minIat + 1));
   }
 
   // Otherwise attempt 12-char one-time Discord key redemption (5m TTL -> 24h guest session)
@@ -524,8 +525,9 @@ export async function verifyAuth(
       throw new HttpError('Dịch vụ xác thực đang tạm gián đoạn. Vui lòng thử lại sau giây lát.', 503);
     }
 
+    // QĐ-3 = 3A (D-047, Lỗi #4): trả 401 để Client tự xoá token, thoát trình đọc & đưa về /locked kèm lý do
     if (row?.is_banned === 1) {
-      throw new HttpError('Tài khoản Discord của bạn đã bị ngưng quyền truy cập thư viện.', 403);
+      throw new HttpError('Tài khoản Discord của bạn đã bị ngưng quyền truy cập thư viện.', 401);
     }
     if (!row?.active_session_id || !(await timingSafeEqual(row.active_session_id, decoded.sid))) {
       throw new HttpError(

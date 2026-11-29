@@ -167,10 +167,13 @@ export function Library2DView({
 
   const isLibraryGridMode = activeTab === 'library' && !openedLibraryShelf;
   const continueEdge = useHorizontalEdgeFade(continueReadingBooks.length);
-  const selectedVisibleCount = useMemo(
-    () => filteredBooks.reduce((acc, b) => acc + (selectedIds.has(b.id) ? 1 : 0), 0),
+  const visibleSelectedBooks = useMemo(
+    () => filteredBooks.filter((b) => selectedIds.has(b.id)),
     [filteredBooks, selectedIds],
   );
+  const selectedVisibleCount = visibleSelectedBooks.length;
+  const headerSelectedCount =
+    activeTab === 'library' ? selectedBooks.length : selectedVisibleCount;
   const allVisibleSelected =
     filteredBooks.length > 0 && selectedVisibleCount === filteredBooks.length;
 
@@ -207,7 +210,7 @@ export function Library2DView({
         loading={loading}
         theme={theme}
         selectionMode={selectionMode}
-        selectedCount={selectedIds.size}
+        selectedCount={headerSelectedCount}
         showSelectionToggle={!isLibraryGridMode && activeTab !== 'support'}
         sessionRole={sessionRole}
         sessionExpiresAt={sessionExpiresAt}
@@ -333,7 +336,7 @@ export function Library2DView({
               showStorage={sessionRole === 'owner'}
               storage={storage}
               selectionMode={selectionMode}
-              selectedCount={selectedIds.size}
+              selectedCount={selectedVisibleCount}
               unprotectedBookCount={unprotectedBookCount}
               onProtectionClick={
                 sessionRole === 'owner' && isCloudMode ? onProtectionClick : undefined
@@ -351,11 +354,11 @@ export function Library2DView({
             {selectionMode && (
               <Suspense fallback={null}>
                 <LazyBulkSelectionBar
-                  selectedCount={selectedIds.size}
+                  selectedCount={selectedVisibleCount}
                   totalVisibleCount={filteredBooks.length}
                   unitLabel="cuốn sách"
                   allSelected={allVisibleSelected}
-                  selectedBooks={selectedBooks}
+                  selectedBooks={visibleSelectedBooks}
                   onToggleSelectAll={allVisibleSelected ? clearSelection : selectAllVisible}
                   onMoveSelected={onMoveSelectedToShelf}
                   onDeleteSelected={onDeleteSelected}

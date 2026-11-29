@@ -1,9 +1,71 @@
 import type { Book, StorageStats } from '@/types';
 import { fetchBookBlobCached, formatBytes, isAuthError } from '@/lib/api';
 import { fetchLatestStorageStats } from '@/lib/apiAdminMutations';
+import { getBookSortTitle } from '@/lib/bookMetadata';
 import { buildGuestPackEnvelope, uploadGuestPackEnvelope } from '@/lib/guestPackBuilder';
+import { normalizeSearchText } from '@/lib/libraryFiltering';
+import { toShelfPrefKey } from '@/lib/shelfPrefs';
 
 export const LARGE_PACK_SYNC_FILE_BYTES = 40 * 1024 * 1024; // 40 MiB
+export const UNCLASSIFIED_SYNC_SHELF_LABEL = 'Kho chưa phân loại';
+export const UNCLASSIFIED_SYNC_SHELF_KEY = toShelfPrefKey(UNCLASSIFIED_SYNC_SHELF_LABEL);
+
+export type ProtectionPackFilterMode = 'all' | 'missing' | 'ready';
+
+export interface ProtectionSyncShelfOption {
+  key: string;
+  name: string;
+  total: number;
+  missing: number;
+}
+
+/**
+ * Chuẩn hoá khoá kệ dùng chung cho cả dropdown & bộ lọc của AdminProtectionSyncTab (Lỗi #17):
+ * sách không có kệ (`""` hoặc chỉ khoảng trắng) luôn quy về `UNCLASSIFIED_SYNC_SHELF_KEY`.
+ */
+export function resolveProtectionSyncShelfKey(shelf: string | null | undefined): string {
+  const clean = (shelf || '').trim();
+  return toShelfPrefKey(clean || UNCLASSIFIED_SYNC_SHELF_LABEL);
+}
+
+export function buildProtectionSyncShelfOptions(
+  books: readonly Book[],
+): ProtectionSyncShelfOption[] {
+  const map = new Map<string, ProtectionSyncShelfOption>();
+  for (const book of books) {
+    const name = book.shelf?.trim() || UNCLASSIFIED_SYNC_SHELF_LABEL;
+    const key = resolveProtectionSyncShelfKey(book.shelf);
+    const entry = map.get(key) ?? { key, name, total: 0, missing: 0 };
+    entry.total += 1;
+    if (!book.guest_ready) entry.missing += 1;
+    map.set(key, entry);
+  }
+  return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+}
+
+export function filterProtectionSyncBooks(
+  books: readonly Book[],
+  shelfFilter: string,
+  statusFilter: ProtectionPackFilterMode,
+  searchQuery: string,
+): Book[] {
+  const normQuery = normalizeSearchText(searchQuery);
+  const normalizedShelfFilter =
+    shelfFilter === 'all' ? 'all' : resolveProtectionSyncShelfKey(shelfFilter);
+  return books.filter((book) => {
+    if (
+      normalizedShelfFilter !== 'all' &&
+      resolveProtectionSyncShelfKey(book.shelf) !== normalizedShelfFilter
+    ) {
+      return false;
+    }
+    if (statusFilter === 'missing' && book.guest_ready) return false;
+    if (statusFilter === 'ready' && !book.guest_ready) return false;
+    if (!normQuery) return true;
+    const haystack = normalizeSearchText(`${getBookSortTitle(book)} ${book.shelf} ${book.author}`);
+    return haystack.includes(normQuery);
+  });
+}
 
 export function resolvePackSyncConcurrency(fileSizeBytes: number): 1 | 2 {
   return fileSizeBytes > LARGE_PACK_SYNC_FILE_BYTES ? 1 : 2;

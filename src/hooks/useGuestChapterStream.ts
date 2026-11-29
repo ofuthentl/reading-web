@@ -1,128 +1,38 @@
-import { useEffect, useRef, useState } from 'react';
-import type { GuestChapterPayload, GuestTocItem, ReadingProgress } from '@/types';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { GuestChapterPayload, GuestTocItem } from '@/types';
 import { isAuthError } from '@/lib/api';
 import {
+  GUEST_MEDIA_FETCH_CONCURRENCY,
+  GUEST_PREFETCH_MIN_REMAINING_TOKENS,
+  GUEST_PREFETCH_RATE_LIMIT_COOLDOWN_MS,
+  GUEST_PREFETCH_RATIO_THRESHOLD,
+  type GuestPrefetchGuardInput,
+  computeRateLimitCooldownUntil,
+  evictExcessGuestBitmaps,
+  mergeImageSizeEntries,
+  putChapterInRamCache,
+  resolveGuestUnlockedInitialProgress,
+  runGuestMediaFetchQueue,
+  shouldPrefetchNextGuestChapter,
+} from '@/lib/guestChapterStreamHelpers';
+import {
+  type GuestInitialChapterRateLimitInfo,
   fetchGuestChapterDecrypted,
   fetchGuestMediaBitmap,
 } from '@/lib/guestCrypto';
 
-const MAX_RAM_CHAPTERS = 12;
-const MAX_RAM_BITMAPS = 24;
-const GUEST_MEDIA_FETCH_CONCURRENCY = 3;
-export const GUEST_PREFETCH_RATIO_THRESHOLD = 0.78;
-export const GUEST_PREFETCH_RATE_LIMIT_COOLDOWN_MS = 60_000;
+export {
+  GUEST_PREFETCH_MIN_REMAINING_TOKENS,
+  GUEST_PREFETCH_RATE_LIMIT_COOLDOWN_MS,
+  GUEST_PREFETCH_RATIO_THRESHOLD,
+  type GuestPrefetchGuardInput,
+  resolveGuestUnlockedInitialProgress,
+  shouldPrefetchNextGuestChapter,
+};
 
-export interface GuestPrefetchGuardInput {
-  chapterIndex: number;
-  scrollRatio: number;
-  tocChapters: readonly GuestTocItem[];
-  isCurrentChapterLocked: boolean;
-  isLoadingCurrentChapter: boolean;
-  hasCurrentChapterError: boolean;
-  hasCurrentChapterData: boolean;
-  isNextChapterCached: boolean;
-  nowMs: number;
-  rateLimitCooldownUntilMs: number;
-  alreadyAttemptedForTarget: boolean;
-}
-
-/**
- * Xác định chỉ số chương kế tiếp đủ điều kiện tải trước ngầm cho Khách Discord (Phase 3.1):
- * - Khách đã đọc qua >= 78% chương hiện tại (cả cuộn dọc lẫn lật trang).
- * - Chỉ tải đúng 1 chương kế (`chapterIndex + 1`), bỏ qua chương bị khoá (`D-042`),
- *   bỏ qua nếu đã nằm trong RAM cache hoặc vừa chạm `429` gần đây để giữ trọn Token Bucket (`D-028`).
- */
-export function shouldPrefetchNextGuestChapter(input: GuestPrefetchGuardInput): number | null {
-  if (
-    input.isCurrentChapterLocked ||
-    input.isLoadingCurrentChapter ||
-    input.hasCurrentChapterError ||
-    !input.hasCurrentChapterData
-  ) {
-    return null;
-  }
-  if (!Number.isFinite(input.scrollRatio) || input.scrollRatio < GUEST_PREFETCH_RATIO_THRESHOLD) {
-    return null;
-  }
-  const nextIndex = input.chapterIndex + 1;
-  if (nextIndex <= 0 || nextIndex >= input.tocChapters.length) {
-    return null;
-  }
-  const nextChapter = input.tocChapters[nextIndex];
-  if (!nextChapter || nextChapter.locked) {
-    return null;
-  }
-  if (input.isNextChapterCached || input.alreadyAttemptedForTarget) {
-    return null;
-  }
-  if (input.nowMs < input.rateLimitCooldownUntilMs) {
-    return null;
-  }
-  return nextIndex;
-}
-
-function putChapterInRamCache(
-  cache: Map<number, GuestChapterPayload>,
-  index: number,
-  payload: GuestChapterPayload,
-  protectedIndex?: number,
-): void {
-  if (cache.has(index)) {
-    cache.delete(index);
-  }
-  while (cache.size >= MAX_RAM_CHAPTERS) {
-    let evicted = false;
-    for (const key of cache.keys()) {
-      if (key !== protectedIndex) {
-        cache.delete(key);
-        evicted = true;
-        break;
-      }
-    }
-    if (!evicted) break;
-  }
-  cache.set(index, payload);
-}
-
-function computeRateLimitCooldownUntil(err: unknown, nowMs: number): number {
-  const retryAfterSec = (err as { retryAfterSec?: number } | null)?.retryAfterSec;
-  const retryMs =
-    typeof retryAfterSec === 'number' && Number.isFinite(retryAfterSec) && retryAfterSec > 0
-      ? retryAfterSec * 1000
-      : 0;
-  return nowMs + Math.max(GUEST_PREFETCH_RATE_LIMIT_COOLDOWN_MS, retryMs);
-}
-
-export function resolveGuestUnlockedInitialProgress(
-  tocChapters: readonly GuestTocItem[],
-  initialProgress?: ReadingProgress,
-): ReadingProgress | undefined {
-  if (tocChapters.length === 0) return initialProgress;
-  let targetIdx = 0;
-  if (initialProgress) {
-    const byId = tocChapters.findIndex((c) => c.id === initialProgress.chapterId);
-    targetIdx =
-      byId >= 0
-        ? byId
-        : Math.max(0, Math.min(initialProgress.chapterIndex || 0, tocChapters.length - 1));
-  }
-  if (!tocChapters[targetIdx]?.locked) return initialProgress;
-
-  const firstOpenIdx = tocChapters.findIndex((c) => !c.locked);
-  if (firstOpenIdx < 0) return initialProgress;
-  const openMeta = tocChapters[firstOpenIdx];
-  return {
-    chapterId: openMeta.id,
-    chapterIndex: firstOpenIdx,
-    chapterTitle: openMeta.title,
-    totalChapters: tocChapters.length,
-    scrollRatio: 0,
-    scrollTop: 0,
-    completed: Boolean(initialProgress?.completed),
-    readingSeconds: initialProgress?.readingSeconds,
-    rereadCount: initialProgress?.rereadCount,
-    updatedAt: initialProgress?.updatedAt ?? Date.now(),
-  };
+interface InFlightChapterEntry {
+  promise: Promise<GuestChapterPayload>;
+  controller: AbortController;
 }
 
 interface UseGuestChapterStreamOptions {
@@ -132,6 +42,8 @@ interface UseGuestChapterStreamOptions {
   scrollRatio?: number;
   isChapterLocked?: boolean;
   initialChapter?: { chapterIndex: number; data: GuestChapterPayload };
+  initialChapterRateLimited?: GuestInitialChapterRateLimitInfo;
+  initialRateLimitRemaining?: number;
   onApiError: (err: unknown, fallbackMessage: string) => void;
 }
 
@@ -142,11 +54,17 @@ export function useGuestChapterStream({
   scrollRatio = 0,
   isChapterLocked = false,
   initialChapter,
+  initialChapterRateLimited,
+  initialRateLimitRemaining,
   onApiError,
 }: UseGuestChapterStreamOptions) {
   const preseededForCurrent =
     !isChapterLocked && initialChapter && initialChapter.chapterIndex === chapterIndex
       ? initialChapter.data
+      : null;
+  const initialRateLimitedError =
+    !isChapterLocked && !preseededForCurrent && initialChapterRateLimited
+      ? initialChapterRateLimited.message
       : null;
 
   const [streamState, setStreamState] = useState<{
@@ -158,16 +76,21 @@ export function useGuestChapterStream({
   }>(() => ({
     key: `${bookId}:${chapterIndex}`,
     chapterData: preseededForCurrent,
-    loadingChapter: !isChapterLocked && !preseededForCurrent,
-    chapterError: null,
+    loadingChapter: !isChapterLocked && !preseededForCurrent && !initialRateLimitedError,
+    chapterError: initialRateLimitedError,
     chapterLocked: isChapterLocked,
   }));
   const [retryNonce, setRetryNonce] = useState(0);
+  const [mediaRetryNonce, setMediaRetryNonce] = useState(0);
+  const [failedMediaIndices, setFailedMediaIndices] = useState<number[]>([]);
+  const [mediaRateLimitedMessage, setMediaRateLimitedMessage] = useState<string | null>(null);
   const [imageSizes, setImageSizes] = useState<Map<number, { width: number; height: number }>>(
     () => new Map(),
   );
 
   const cacheBookIdRef = useRef(bookId);
+  const activeChapterIndexRef = useRef(chapterIndex);
+  activeChapterIndexRef.current = chapterIndex;
   const chapterCacheRef = useRef<Map<number, GuestChapterPayload> | null>(null);
   if (!chapterCacheRef.current) {
     const initialMap = new Map<number, GuestChapterPayload>();
@@ -177,9 +100,63 @@ export function useGuestChapterStream({
     chapterCacheRef.current = initialMap;
   }
   const bitmapsRef = useRef<Map<number, ImageBitmap>>(new Map());
-  const rateLimitCooldownUntilRef = useRef(0);
-  const prefetchAbortRef = useRef<AbortController | null>(null);
+  const inFlightChaptersRef = useRef<Map<number, InFlightChapterEntry>>(new Map());
+  const rateLimitCooldownUntilRef = useRef(
+    initialChapterRateLimited
+      ? computeRateLimitCooldownUntil(null, Date.now(), initialChapterRateLimited.retryAfterSec)
+      : 0,
+  );
+  const remainingRateLimitTokensRef = useRef<number | null>(
+    typeof initialRateLimitRemaining === 'number'
+      ? initialRateLimitRemaining
+      : initialChapterRateLimited
+        ? 0
+        : null,
+  );
+  const consumedInitialRateLimitKeyRef = useRef<string | null>(null);
+  const initialMountKeyRef = useRef(`${bookId}:${chapterIndex}`);
   const attemptedPrefetchKeyRef = useRef<string | null>(null);
+
+  const handleRateLimitRemaining = useCallback((remainingTokens: number) => {
+    remainingRateLimitTokensRef.current = remainingTokens;
+  }, []);
+
+  const startOrReuseChapterRequest = useCallback(
+    (targetBookId: string, targetIdx: number): InFlightChapterEntry => {
+      const existing = inFlightChaptersRef.current.get(targetIdx);
+      if (existing && !existing.controller.signal.aborted && cacheBookIdRef.current === targetBookId) {
+        return existing;
+      }
+      const controller = new AbortController();
+      const promise = fetchGuestChapterDecrypted(
+        targetBookId,
+        targetIdx,
+        controller.signal,
+        handleRateLimitRemaining,
+      )
+        .then((decrypted) => {
+          if (!controller.signal.aborted && cacheBookIdRef.current === targetBookId) {
+            putChapterInRamCache(
+              chapterCacheRef.current!,
+              targetIdx,
+              decrypted,
+              activeChapterIndexRef.current,
+            );
+          }
+          return decrypted;
+        })
+        .finally(() => {
+          const cur = inFlightChaptersRef.current.get(targetIdx);
+          if (cur?.controller === controller) {
+            inFlightChaptersRef.current.delete(targetIdx);
+          }
+        });
+      const entry: InFlightChapterEntry = { promise, controller };
+      inFlightChaptersRef.current.set(targetIdx, entry);
+      return entry;
+    },
+    [handleRateLimitRemaining],
+  );
 
   const currentKey = `${bookId}:${chapterIndex}`;
   const isSameCacheBook = cacheBookIdRef.current === bookId;
@@ -201,13 +178,20 @@ export function useGuestChapterStream({
   const effectiveChapterError = isChapterLocked || isStaleState ? null : streamState.chapterError;
   const effectiveChapterLocked = isChapterLocked || (!isStaleState && streamState.chapterLocked);
 
-  // Thu hồi toàn bộ chương RAM & đóng sạch mọi ImageBitmap khi đóng sách
+  // Thu hồi toàn bộ chương RAM, huỷ request đang bay & đóng sạch ImageBitmap khi đổi/đóng sách
   useEffect(() => {
     cacheBookIdRef.current = bookId;
     const cacheMap = chapterCacheRef.current!;
     const bitmapMap = bitmapsRef.current;
+    const inFlightMap = inFlightChaptersRef.current;
     setImageSizes(new Map());
+    setFailedMediaIndices([]);
+    setMediaRateLimitedMessage(null);
     return () => {
+      for (const entry of inFlightMap.values()) {
+        entry.controller.abort();
+      }
+      inFlightMap.clear();
       cacheMap.clear();
       for (const bmp of bitmapMap.values()) {
         bmp.close();
@@ -216,9 +200,18 @@ export function useGuestChapterStream({
     };
   }, [bookId]);
 
-  // Nạp & giải mã chương hiện tại (ưu tiên cache RAM phiên 0ms không tốn lượt Token Bucket)
+  // Nạp & giải mã chương hiện tại (ưu tiên cache RAM & tái sử dụng promise prefetch đang bay — vá #7 & #8)
   useEffect(() => {
     const reqKey = `${bookId}:${chapterIndex}`;
+    const inFlightMap = inFlightChaptersRef.current;
+    // Huỷ mọi request đang bay KHÔNG phải chương đích hiện tại (giữ nguyên gói prefetch đúng chương đích)
+    for (const [idx, entry] of Array.from(inFlightMap.entries())) {
+      if (idx !== chapterIndex) {
+        entry.controller.abort();
+        inFlightMap.delete(idx);
+      }
+    }
+
     if (isChapterLocked) {
       setStreamState({
         key: reqKey,
@@ -248,7 +241,30 @@ export function useGuestChapterStream({
       return;
     }
 
-    const controller = new AbortController();
+    // Lỗi #7: nếu /toc?includeChapter đã báo 429 cho chương mở đầu, hiện lỗi ngay — KHÔNG gọi đúp /chapters/:idx
+    if (
+      retryNonce === 0 &&
+      initialChapterRateLimited &&
+      reqKey === initialMountKeyRef.current &&
+      consumedInitialRateLimitKeyRef.current !== reqKey
+    ) {
+      consumedInitialRateLimitKeyRef.current = reqKey;
+      rateLimitCooldownUntilRef.current = Math.max(
+        rateLimitCooldownUntilRef.current,
+        computeRateLimitCooldownUntil(null, Date.now(), initialChapterRateLimited.retryAfterSec),
+      );
+      remainingRateLimitTokensRef.current = 0;
+      setStreamState({
+        key: reqKey,
+        chapterData: null,
+        loadingChapter: false,
+        chapterError: initialChapterRateLimited.message,
+        chapterLocked: false,
+      });
+      return;
+    }
+
+    let cancelled = false;
     setStreamState({
       key: reqKey,
       chapterData: null,
@@ -257,10 +273,10 @@ export function useGuestChapterStream({
       chapterLocked: false,
     });
 
-    void fetchGuestChapterDecrypted(bookId, chapterIndex, controller.signal)
+    const entry = startOrReuseChapterRequest(bookId, chapterIndex);
+    void entry.promise
       .then((decrypted) => {
-        if (controller.signal.aborted) return;
-        putChapterInRamCache(cache, chapterIndex, decrypted, chapterIndex);
+        if (cancelled) return;
         setStreamState({
           key: reqKey,
           chapterData: decrypted,
@@ -270,7 +286,7 @@ export function useGuestChapterStream({
         });
       })
       .catch((err: unknown) => {
-        if (controller.signal.aborted) return;
+        if (cancelled || entry.controller.signal.aborted) return;
         if (isAuthError(err)) {
           onApiError(err, 'Phiên truy cập đã hết hiệu lực.');
           return;
@@ -281,6 +297,7 @@ export function useGuestChapterStream({
             rateLimitCooldownUntilRef.current,
             computeRateLimitCooldownUntil(err, Date.now()),
           );
+          remainingRateLimitTokensRef.current = 0;
         }
         if (status === 403) {
           setStreamState({
@@ -301,19 +318,33 @@ export function useGuestChapterStream({
         });
       });
 
-    return () => controller.abort();
-  }, [bookId, chapterIndex, initialChapter, isChapterLocked, onApiError, retryNonce]);
+    return () => {
+      cancelled = true;
+      if (activeChapterIndexRef.current !== chapterIndex) {
+        const cur = inFlightMap.get(chapterIndex);
+        if (cur === entry) {
+          cur.controller.abort();
+          inFlightMap.delete(chapterIndex);
+        }
+      }
+    };
+  }, [
+    bookId,
+    chapterIndex,
+    initialChapter,
+    initialChapterRateLimited,
+    isChapterLocked,
+    onApiError,
+    retryNonce,
+    startOrReuseChapterRequest,
+  ]);
 
-  // Huỷ ngay tải trước chương kế khi đổi chương, đổi sách hoặc đóng trình đọc (Phase 3.1)
+  // Đặt lại cờ prefetch khi đổi chương hoặc đổi sách (không abort gói prefetch đúng chương đích kế tiếp — vá #8)
   useEffect(() => {
     attemptedPrefetchKeyRef.current = null;
-    return () => {
-      prefetchAbortRef.current?.abort();
-      prefetchAbortRef.current = null;
-    };
   }, [bookId, chapterIndex]);
 
-  // Tải trước ngầm đúng 1 chương kế tiếp khi khách đọc qua >= 78% chương hiện tại (giữ trọn D-028 & thuỷ vân)
+  // Tải trước ngầm đúng 1 chương kế khi qua >= 78% và X-RateLimit-Remaining >= 2.0 (D-028, vá #7 & #8)
   useEffect(() => {
     const cache = chapterCacheRef.current;
     if (!cache || cacheBookIdRef.current !== bookId) return;
@@ -329,41 +360,31 @@ export function useGuestChapterStream({
       hasCurrentChapterError: Boolean(effectiveChapterError),
       hasCurrentChapterData: Boolean(effectiveChapterData),
       isNextChapterCached: cache.has(candidateNextIndex),
+      isNextChapterInFlight: inFlightChaptersRef.current.has(candidateNextIndex),
       nowMs: Date.now(),
       rateLimitCooldownUntilMs: rateLimitCooldownUntilRef.current,
       alreadyAttemptedForTarget: attemptedPrefetchKeyRef.current === targetKey,
+      remainingRateLimitTokens: remainingRateLimitTokensRef.current,
     });
     if (nextIndex === null) return;
 
     attemptedPrefetchKeyRef.current = targetKey;
-    prefetchAbortRef.current?.abort();
-    const controller = new AbortController();
-    prefetchAbortRef.current = controller;
-
-    void fetchGuestChapterDecrypted(bookId, nextIndex, controller.signal)
-      .then((decrypted) => {
-        if (controller.signal.aborted || cacheBookIdRef.current !== bookId) return;
-        putChapterInRamCache(cache, nextIndex, decrypted, chapterIndex);
-      })
-      .catch((err: unknown) => {
-        if (controller.signal.aborted) return;
-        if (isAuthError(err)) {
-          onApiError(err, 'Phiên truy cập đã hết hiệu lực.');
-          return;
-        }
-        const status = (err as { status?: number } | null)?.status;
-        if (status === 429) {
-          rateLimitCooldownUntilRef.current = Math.max(
-            rateLimitCooldownUntilRef.current,
-            computeRateLimitCooldownUntil(err, Date.now()),
-          );
-        }
-      })
-      .finally(() => {
-        if (prefetchAbortRef.current === controller) {
-          prefetchAbortRef.current = null;
-        }
-      });
+    const entry = startOrReuseChapterRequest(bookId, nextIndex);
+    void entry.promise.catch((err: unknown) => {
+      if (entry.controller.signal.aborted) return;
+      if (isAuthError(err)) {
+        onApiError(err, 'Phiên truy cập đã hết hiệu lực.');
+        return;
+      }
+      const status = (err as { status?: number } | null)?.status;
+      if (status === 429) {
+        rateLimitCooldownUntilRef.current = Math.max(
+          rateLimitCooldownUntilRef.current,
+          computeRateLimitCooldownUntil(err, Date.now()),
+        );
+        remainingRateLimitTokensRef.current = 0;
+      }
+    });
   }, [
     bookId,
     chapterIndex,
@@ -373,12 +394,16 @@ export function useGuestChapterStream({
     effectiveLoadingChapter,
     onApiError,
     scrollRatio,
+    startOrReuseChapterRequest,
     tocChapters,
   ]);
 
-  // Nạp & giải mã trực tiếp các ảnh minh hoạ trong chương sang ImageBitmap (0 blob: URL, giới hạn LRU GPU H-04)
+  // Nạp & giải mã ảnh minh hoạ sang ImageBitmap (dừng ngay khi gặp 429 chống bão lỗi + hỗ trợ tải lại — vá #24)
   useEffect(() => {
+    setFailedMediaIndices([]);
+    setMediaRateLimitedMessage(null);
     if (!effectiveChapterData) return;
+
     const activeMediaIndices = Array.from(
       new Set(
         effectiveChapterData.blocks
@@ -387,134 +412,92 @@ export function useGuestChapterStream({
       ),
     );
     const activeMediaSet = new Set(activeMediaIndices);
+    const bitmapMap = bitmapsRef.current;
 
-    // Làm mới thứ tự LRU cho ảnh đã nằm sẵn trong RAM thuộc chương hiện tại và đồng bộ lại kích thước nếu rAF trước bị huỷ
     const cachedSizes: Array<[number, { width: number; height: number }]> = [];
     for (const idx of activeMediaIndices) {
-      const existing = bitmapsRef.current.get(idx);
+      const existing = bitmapMap.get(idx);
       if (existing) {
-        bitmapsRef.current.delete(idx);
-        bitmapsRef.current.set(idx, existing);
+        bitmapMap.delete(idx);
+        bitmapMap.set(idx, existing);
         if (existing.width > 0 && existing.height > 0) {
           cachedSizes.push([idx, { width: existing.width, height: existing.height }]);
         }
       }
     }
-
     if (cachedSizes.length > 0) {
-      setImageSizes((prev) => {
-        let changed = false;
-        for (const [idx, dims] of cachedSizes) {
-          const cur = prev.get(idx);
-          if (!cur || cur.width !== dims.width || cur.height !== dims.height) {
-            changed = true;
-            break;
-          }
-        }
-        if (!changed) return prev;
-        const next = new Map(prev);
-        for (const [idx, dims] of cachedSizes) {
-          next.set(idx, dims);
-        }
-        return next;
-      });
+      setImageSizes((prev) => mergeImageSizeEntries(prev, cachedSizes));
     }
 
-    const neededIndices = activeMediaIndices.filter((idx) => !bitmapsRef.current.has(idx));
+    const neededIndices = activeMediaIndices.filter((idx) => !bitmapMap.has(idx));
     if (neededIndices.length === 0) return;
-
-    const evictOldBitmaps = () => {
-      const map = bitmapsRef.current;
-      while (map.size >= MAX_RAM_BITMAPS) {
-        let evicted = false;
-        for (const [key, bmp] of map.entries()) {
-          if (!activeMediaSet.has(key)) {
-            bmp.close();
-            map.delete(key);
-            evicted = true;
-            break;
-          }
-        }
-        if (!evicted) break;
-      }
-    };
 
     const controller = new AbortController();
     const pendingSizes = new Map<number, { width: number; height: number }>();
     let flushRaf = 0;
-    let authErrorReported = false;
-
-    const flushPendingSizes = () => {
-      flushRaf = 0;
-      if (pendingSizes.size === 0 || controller.signal.aborted) return;
-      const batch = Array.from(pendingSizes.entries());
-      pendingSizes.clear();
-      setImageSizes((prev) => {
-        const next = new Map(prev);
-        for (const [idx, dims] of batch) {
-          next.set(idx, dims);
-        }
-        return next;
-      });
-    };
+    let effectDisposed = false;
 
     const scheduleFlushSizes = () => {
       if (flushRaf) return;
-      flushRaf = requestAnimationFrame(flushPendingSizes);
+      flushRaf = requestAnimationFrame(() => {
+        flushRaf = 0;
+        if (pendingSizes.size === 0 || effectDisposed) return;
+        const batch = Array.from(pendingSizes.entries());
+        pendingSizes.clear();
+        setImageSizes((prev) => mergeImageSizeEntries(prev, batch));
+      });
     };
 
-    // QĐ-3A: tải song song tối đa 3 ảnh minh hoạ (khớp D-038) và gom batch cập nhật kích thước theo khung hình
-    let cursor = 0;
-    const workerCount = Math.min(GUEST_MEDIA_FETCH_CONCURRENCY, neededIndices.length);
-    const runWorker = async () => {
-      while (cursor < neededIndices.length && !controller.signal.aborted) {
-        const mediaIndex = neededIndices[cursor];
-        cursor += 1;
-        try {
-          const bmp = await fetchGuestMediaBitmap(bookId, mediaIndex, controller.signal);
-          if (controller.signal.aborted) {
-            bmp.close();
-            return;
-          }
-          evictOldBitmaps();
-          bitmapsRef.current.set(mediaIndex, bmp);
-          pendingSizes.set(mediaIndex, { width: bmp.width, height: bmp.height });
-          scheduleFlushSizes();
-        } catch (err) {
-          const status = (err as { status?: number } | null)?.status;
-          if (status === 429) {
-            rateLimitCooldownUntilRef.current = Math.max(
-              rateLimitCooldownUntilRef.current,
-              computeRateLimitCooldownUntil(err, Date.now()),
-            );
-          }
-          if (isAuthError(err)) {
-            if (!authErrorReported) {
-              authErrorReported = true;
-              controller.abort();
-              onApiError(err, 'Phiên truy cập đã hết hiệu lực.');
-            }
-            return;
-          }
-        }
+    void runGuestMediaFetchQueue({
+      neededIndices,
+      concurrency: GUEST_MEDIA_FETCH_CONCURRENCY,
+      signal: controller.signal,
+      isDisposed: () => effectDisposed,
+      hasBitmap: (idx) => bitmapMap.has(idx),
+      fetchBitmap: (idx, sig) =>
+        fetchGuestMediaBitmap(bookId, idx, sig, handleRateLimitRemaining),
+      onBitmapLoaded: (idx, bmp) => {
+        evictExcessGuestBitmaps(bitmapMap, activeMediaSet);
+        bitmapMap.set(idx, bmp);
+        pendingSizes.set(idx, { width: bmp.width, height: bmp.height });
+        scheduleFlushSizes();
+      },
+      onRateLimited: (err) => {
+        rateLimitCooldownUntilRef.current = Math.max(
+          rateLimitCooldownUntilRef.current,
+          computeRateLimitCooldownUntil(err, Date.now()),
+        );
+        remainingRateLimitTokensRef.current = 0;
+      },
+      isAuthError,
+      onAuthError: (err) => onApiError(err, 'Phiên truy cập đã hết hiệu lực.'),
+    }).then((outcome) => {
+      if (!effectDisposed && outcome.failedIndices.length > 0) {
+        setFailedMediaIndices(outcome.failedIndices);
+        setMediaRateLimitedMessage(outcome.rateLimitedMessage);
       }
-    };
-    void Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+    });
+
     return () => {
+      effectDisposed = true;
       controller.abort();
       if (flushRaf) cancelAnimationFrame(flushRaf);
     };
-  }, [bookId, effectiveChapterData, onApiError]);
+  }, [bookId, effectiveChapterData, handleRateLimitRemaining, mediaRetryNonce, onApiError]);
 
-  const retryChapter = () => setRetryNonce((n) => n + 1);
+  const retryChapter = useCallback(() => setRetryNonce((n) => n + 1), []);
+  const retryFailedMedia = useCallback(() => setMediaRetryNonce((n) => n + 1), []);
 
   return {
     chapterData: effectiveChapterData,
     loadingChapter: effectiveLoadingChapter,
     chapterError: effectiveChapterError,
     chapterLocked: effectiveChapterLocked,
+    failedMediaIndices,
+    mediaRateLimitedMessage,
     imageSizes,
     bitmapsRef,
     retryChapter,
+    retryFailedMedia,
   };
 }

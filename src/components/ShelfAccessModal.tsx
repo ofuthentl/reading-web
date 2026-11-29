@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Globe, Loader2, Lock, X } from 'lucide-react';
+import { AlertTriangle, Globe, Loader2, Lock, RefreshCw, X } from 'lucide-react';
 import type {
   ShelfAccessMode,
   ShelfAccessRuleDetail,
@@ -45,6 +45,8 @@ export function ShelfAccessModal({
   onNotify,
 }: ShelfAccessModalProps) {
   const [loading, setLoading] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [saving, setSaving] = useState(false);
   const [mode, setMode] = useState<ShelfAccessMode>('public');
   const [guests, setGuests] = useState<DiscordGuestRecord[]>([]);
@@ -65,6 +67,7 @@ export function ShelfAccessModal({
     setManualLabel('');
 
     if (!isCloudMode) {
+      setLoadFailed(false);
       setMode('public');
       setGuests([]);
       setPresets([]);
@@ -73,6 +76,7 @@ export function ShelfAccessModal({
       return;
     }
 
+    setLoadFailed(false);
     setLoading(true);
     void Promise.all([
       fetchAdminDiscordGuests(),
@@ -81,6 +85,7 @@ export function ShelfAccessModal({
     ])
       .then(([guestList, rules, presetList]) => {
         if (cancelled) return;
+        setLoadFailed(false);
         setGuests(guestList);
         setAllRules(rules);
         setPresets(presetList);
@@ -101,7 +106,10 @@ export function ShelfAccessModal({
         }
       })
       .catch((err) => {
-        if (!cancelled) onApiError?.(err, 'Không thể tải danh sách thành viên Discord.');
+        if (!cancelled) {
+          setLoadFailed(true);
+          onApiError?.(err, 'Không thể tải danh sách thành viên Discord.');
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -110,7 +118,7 @@ export function ShelfAccessModal({
     return () => {
       cancelled = true;
     };
-  }, [onApiError, shelfKey]);
+  }, [onApiError, reloadNonce, shelfKey]);
 
   const knownGuestIds = useMemo(() => new Set(guests.map((g) => g.discordUserId)), [guests]);
 
@@ -209,7 +217,7 @@ export function ShelfAccessModal({
   };
 
   const handleSave = async () => {
-    if (saving) return;
+    if (saving || loading || loadFailed) return;
     setSaving(true);
     try {
       const allowedUsers = Array.from(selectedMap.values());
@@ -281,9 +289,9 @@ export function ShelfAccessModal({
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <button
                 type="button"
-                disabled={saving}
+                disabled={saving || loading || loadFailed}
                 onClick={() => setMode('public')}
-                className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition-all ${
+                className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition-all disabled:opacity-45 ${
                   mode === 'public'
                     ? 'border-accent bg-accent/10 text-ink shadow-sm'
                     : 'border-line bg-canvas text-ink-muted hover:border-line-strong hover:text-ink'
@@ -302,9 +310,9 @@ export function ShelfAccessModal({
 
               <button
                 type="button"
-                disabled={saving}
+                disabled={saving || loading || loadFailed}
                 onClick={() => setMode('restricted')}
-                className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition-all ${
+                className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition-all disabled:opacity-45 ${
                   mode === 'restricted'
                     ? 'border-crimson-accent/55 bg-crimson-accent/10 text-ink shadow-sm'
                     : 'border-line bg-canvas text-ink-muted hover:border-line-strong hover:text-ink'
@@ -328,6 +336,22 @@ export function ShelfAccessModal({
               <div className="flex items-center justify-center gap-2 rounded-xl border border-line bg-canvas py-10 text-xs text-ink-muted">
                 <Loader2 className="h-4 w-4 animate-spin text-accent" />
                 <span>Đang tải danh sách thành viên Discord...</span>
+              </div>
+            ) : loadFailed ? (
+              <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-red-500/35 bg-red-500/10 px-4 py-8 text-center text-xs text-red-800 dark:text-red-200">
+                <AlertTriangle className="h-5 w-5" />
+                <p className="max-w-md leading-relaxed">
+                  Không tải được phân quyền hiện tại của bộ truyện. Nút Lưu đã bị khoá tạm để tránh
+                  vô tình mở công khai hoặc xoá danh sách thành viên cũ.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setReloadNonce((n) => n + 1)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3.5 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>Thử tải lại</span>
+                </button>
               </div>
             ) : mode === 'restricted' ? (
               <div className="space-y-3.5">
@@ -376,7 +400,7 @@ export function ShelfAccessModal({
             </button>
             <button
               type="button"
-              disabled={saving || loading}
+              disabled={saving || loading || loadFailed}
               onClick={() => void handleSave()}
               className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-4 py-2 text-sm font-medium text-accent-foreground transition-all hover:bg-accent-hover disabled:opacity-45"
             >

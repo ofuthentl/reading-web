@@ -7,6 +7,9 @@ import { sanitizeSvgBlob } from '@/lib/sanitizeHtml';
 export const LAZY_MEDIA_PLACEHOLDER_SRC =
   'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 
+const EMPTY_FAILED_MEDIA_CHAPTER_HTML =
+  '<p class="reader-empty-media-note" style="text-align:center;opacity:0.65;font-style:italic;">Không thể tải hình ảnh minh hoạ trong chương này.</p>';
+
 const DESKTOP_MEDIA_HYDRATE_CONCURRENCY = 6;
 const MOBILE_MEDIA_HYDRATE_CONCURRENCY = 2;
 const MOBILE_HYDRATED_WINDOW_RADIUS = 1; // Giữ tối đa [active - 1, active, active + 1]
@@ -53,14 +56,17 @@ async function runWithConcurrency<T>(
 export function createLazyZipMediaController(
   zip: JSZip,
   manifestMimeByLowerPath?: ReadonlyMap<string, { mediaType: string }>,
+  controllerOptions?: { forceMobileMode?: boolean },
 ): LazyZipMediaController {
-  const mobileMode = isConstrainedMobileDevice();
+  const mobileMode = controllerOptions?.forceMobileMode ?? isConstrainedMobileDevice();
   const hydrateConcurrency = mobileMode
     ? MOBILE_MEDIA_HYDRATE_CONCURRENCY
     : DESKTOP_MEDIA_HYDRATE_CONCURRENCY;
 
   let activeZip: JSZip | null = zip;
   let disposed = false;
+  /** Theo dõi chương đang xem gần nhất để job giải nén cũ xong trễ không thu hồi nhầm ObjectURL chương hiện hành (vá #12) */
+  let latestActiveChapterIndex: number | null = null;
   const urlByZipPath = new Map<string, string>();
   const pinnedZipPaths = new Set<string>();
   const inFlightByZipPath = new Map<string, Promise<string | null>>();
@@ -170,16 +176,21 @@ export function createLazyZipMediaController(
   ): Promise<Chapter | undefined> => {
     const chapter = chapters[chapterIndex];
     if (!chapter || disposed) return Promise.resolve(chapter);
+    if (!options?.prefetch) {
+      latestActiveChapterIndex = chapterIndex;
+    }
+
+    const resolveEvictionCenter = () => latestActiveChapterIndex ?? chapterIndex;
 
     if (hydratedChapterIndices.has(chapterIndex)) {
-      if (!options?.prefetch) evictDistantChaptersOnMobile(chapters, chapterIndex);
+      if (!options?.prefetch) evictDistantChaptersOnMobile(chapters, resolveEvictionCenter());
       return Promise.resolve(chapter);
     }
 
     const html = chapter.content_html;
     if (!html || !html.includes('data-zip-path=')) {
       hydratedChapterIndices.add(chapterIndex);
-      if (!options?.prefetch) evictDistantChaptersOnMobile(chapters, chapterIndex);
+      if (!options?.prefetch) evictDistantChaptersOnMobile(chapters, resolveEvictionCenter());
       return Promise.resolve(chapter);
     }
 
@@ -207,7 +218,7 @@ export function createLazyZipMediaController(
 
         if (uniquePaths.size === 0) {
           hydratedChapterIndices.add(chapterIndex);
-          if (!options?.prefetch) evictDistantChaptersOnMobile(chapters, chapterIndex);
+          if (!options?.prefetch) evictDistantChaptersOnMobile(chapters, resolveEvictionCenter());
           return chapters[chapterIndex];
         }
 
@@ -242,14 +253,21 @@ export function createLazyZipMediaController(
           }
         }
 
+        // Vá #25: nếu toàn bộ ảnh chương thuần ảnh đều hỏng & bị gỡ, KHÔNG fallback về `html` còn `data-zip-path=`
+        const renderedHtml = doc.body?.innerHTML?.trim() || '';
+        const hasRemainingVisualOrText =
+          renderedHtml.length > 0 &&
+          (doc.body?.querySelector('img, svg image') !== null ||
+            (doc.body?.textContent || '').trim().length > 0);
         const hydrated: Chapter = {
           ...chapter,
-          content_html: doc.body?.innerHTML?.trim() || html,
+          content_html: hasRemainingVisualOrText ? renderedHtml : EMPTY_FAILED_MEDIA_CHAPTER_HTML,
         };
         chapters[chapterIndex] = hydrated;
         hydratedChapterIndices.add(chapterIndex);
+        inFlightChapters.delete(chapterIndex);
         if (!options?.prefetch) {
-          evictDistantChaptersOnMobile(chapters, chapterIndex);
+          evictDistantChaptersOnMobile(chapters, resolveEvictionCenter());
         }
         return hydrated;
       } finally {

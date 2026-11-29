@@ -85,18 +85,21 @@ function normalizeParagraphSpans(spans: GuestInlineSpan[]): GuestInlineSpan[] {
   return cleaned.filter((s) => s.t.length > 0);
 }
 
+function isBlockElementTag(tag: string): boolean {
+  return (
+    CONTAINER_BLOCK_TAGS.has(tag) ||
+    LEAF_BLOCK_TAGS.has(tag) ||
+    tag === 'blockquote' ||
+    tag === 'ul' ||
+    tag === 'ol' ||
+    tag === 'hr' ||
+    /^h[1-6]$/.test(tag)
+  );
+}
+
 function hasNestedBlockElement(el: Element): boolean {
   for (const child of Array.from(el.children)) {
-    const tag = child.tagName.toLowerCase();
-    if (
-      CONTAINER_BLOCK_TAGS.has(tag) ||
-      LEAF_BLOCK_TAGS.has(tag) ||
-      tag === 'blockquote' ||
-      tag === 'ul' ||
-      tag === 'ol' ||
-      tag === 'hr' ||
-      /^h[1-6]$/.test(tag)
-    ) {
+    if (isBlockElementTag(child.tagName.toLowerCase())) {
       return true;
     }
   }
@@ -214,10 +217,17 @@ export function convertChapterToGuestBlocks(
       }
     }
 
+    const isNestedBlock = isBlockElementTag(tag);
+    if (isNestedBlock && target.length > 0) {
+      appendMergedSpan(target, ' ', bold, italic);
+    }
     const nextBold = bold || tag === 'strong' || tag === 'b';
     const nextItalic = italic || tag === 'em' || tag === 'i';
     for (const child of Array.from(el.childNodes)) {
       collectInlineInto(child, target, nextBold, nextItalic, onBreak, onImage);
+    }
+    if (isNestedBlock && target.length > 0) {
+      appendMergedSpan(target, ' ', bold, italic);
     }
   };
 
@@ -326,15 +336,21 @@ export function convertChapterToGuestBlocks(
 
   const walkBlockNode = (node: Node, quoteContext = false, navContext = false) => {
     if (node.nodeType === Node.TEXT_NODE) {
-      if ((node.nodeValue || '').trim()) {
-        appendMergedSpan(pendingSpans, node.nodeValue || '', false, false);
-        flushParagraph(quoteContext ? 'quote' : 'p');
+      const val = node.nodeValue || '';
+      // Gom chữ thuần liên tiếp với các thẻ inline cùng cấp thành 1 đoạn văn thay vì xả rời từng node (vá #27)
+      if (val.trim() || pendingSpans.length > 0) {
+        appendMergedSpan(pendingSpans, val, false, quoteContext);
       }
       return;
     }
     if (node.nodeType !== Node.ELEMENT_NODE) return;
     const el = node as Element;
     const tag = el.tagName.toLowerCase();
+
+    if (tag === 'br') {
+      flushParagraph(quoteContext ? 'quote' : 'p');
+      return;
+    }
 
     if (tag === 'hr') {
       flushParagraph(quoteContext ? 'quote' : 'p');
@@ -465,6 +481,32 @@ export function convertChapterToGuestBlocks(
           return;
         }
       }
+    }
+
+    // Thẻ inline (em, strong, span, a, ruby...) bên trong container hỗn hợp: gom vào pendingSpans, không cắt đoạn (vá #27)
+    if (!isBlockElementTag(tag)) {
+      collectInlineNode(el, false, quoteContext, quoteContext);
+      return;
+    }
+
+    flushParagraph(quoteContext ? 'quote' : 'p');
+    if (tag === 'td' || tag === 'th') {
+      // Ô bảng có thể chứa <br> hoặc <p>/<div> lồng nhau: chèn dấu cách tránh dính chữ (vá #27)
+      for (const child of Array.from(el.childNodes)) {
+        collectInlineInto(
+          child,
+          pendingSpans,
+          false,
+          quoteContext,
+          () => appendMergedSpan(pendingSpans, ' ', false, quoteContext),
+          (imgEl) => {
+            flushParagraph(quoteContext ? 'quote' : 'p');
+            pushImageElement(imgEl);
+          },
+        );
+      }
+      flushParagraph(quoteContext ? 'quote' : 'p');
+      return;
     }
 
     for (const child of Array.from(el.childNodes)) {

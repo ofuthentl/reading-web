@@ -16,6 +16,7 @@ import { buildShelfAuthorContext } from '@/lib/authorHeuristics';
 import { computeBookProgressPercent, getDisplayAuthor, titleEndsWithBareVolume } from '@/lib/bookMetadata';
 import {
   collectAvailableAuthors,
+  filterSelectedIdsByVisibleBooks,
   matchesBookAuthor,
   matchesBookSearchQuery,
   matchesBookStatus,
@@ -26,6 +27,7 @@ import {
   normalizeTagFilterKey,
   prioritizeGuestReadable,
   selectContinueReadingBooks,
+  selectVisibleBooksByIds,
   selectWeeklyPopularBooks,
   sortShelvesByMode,
 } from '@/lib/libraryFiltering';
@@ -208,10 +210,9 @@ export function useLibraryViewState(
     setActiveTabState(tab);
     writeStoredLibraryTab(tab);
     setOpenedLibraryShelfKey(null);
-    if (tab !== 'home') {
-      setSelectionMode(false);
-      setSelectedIds(new Set());
-    }
+    // Lỗi #20: mọi lần chuyển tab đều tự tắt selectionMode & xoá selectedIds
+    setSelectionMode(false);
+    setSelectedIds(new Set());
   }, []);
 
   const openLibraryShelf = useCallback((shelfKey: string) => {
@@ -398,6 +399,16 @@ export function useLibraryViewState(
     [favoriteShelfKeys, filteredBooks],
   );
 
+  // Lỗi #20: tự lọc selectedIds theo tập sách đang hiển thị ở màn hình hiện tại (Trang chủ hoặc kệ đang mở)
+  useEffect(() => {
+    if (!selectionMode) return;
+    const scopeBooks = activeTab === 'library' ? (openedLibraryShelf?.books ?? []) : filteredBooks;
+    setSelectedIds((prev) => {
+      const pruned = filterSelectedIdsByVisibleBooks(prev, scopeBooks);
+      return pruned.size === prev.size ? prev : pruned;
+    });
+  }, [activeTab, filteredBooks, openedLibraryShelf, selectionMode]);
+
   const toggleSelectionMode = useCallback(() => {
     setSelectionMode((prev) => {
       if (prev) setSelectedIds(new Set());
@@ -437,8 +448,12 @@ export function useLibraryViewState(
   }, []);
 
   const selectedBooks = useMemo(
-    () => books.filter((book) => selectedIds.has(book.id)),
-    [books, selectedIds],
+    () =>
+      selectVisibleBooksByIds(
+        activeTab === 'library' ? (openedLibraryShelf?.books ?? []) : filteredBooks,
+        selectedIds,
+      ),
+    [activeTab, filteredBooks, openedLibraryShelf, selectedIds],
   );
 
   const isFiltering = Boolean(

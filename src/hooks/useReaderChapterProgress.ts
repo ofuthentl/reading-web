@@ -21,6 +21,7 @@ import {
 export interface ReaderChapterItemMeta {
   id: string;
   title: string;
+  locked?: boolean;
 }
 
 export interface UseReaderChapterProgressOptions {
@@ -31,6 +32,8 @@ export interface UseReaderChapterProgressOptions {
   isPaginated: boolean;
   blockCopyShortcuts?: boolean;
   timerEnabled?: boolean;
+  /** Chặn ghi đè tiến độ D1 khi chương hiện tại bị khoá hoặc gặp lỗi tải (vá #9) */
+  progressSaveDisabled?: boolean;
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
   paginatedRef: React.RefObject<PaginatedStageHandle | null>;
   onUpdateSettings: (next: Partial<ReaderSettings>) => void;
@@ -48,6 +51,7 @@ export function useReaderChapterProgress({
   isPaginated,
   blockCopyShortcuts = false,
   timerEnabled = true,
+  progressSaveDisabled = false,
   scrollContainerRef,
   paginatedRef,
   onUpdateSettings,
@@ -102,7 +106,7 @@ export function useReaderChapterProgress({
   );
 
   const fallbackProgress = useMemo<ReadingProgress | null>(() => {
-    if (!currentChapterMeta) return null;
+    if (!currentChapterMeta || currentChapterMeta.locked || progressSaveDisabled) return null;
     return {
       chapterId: currentChapterMeta.id,
       chapterIndex,
@@ -121,6 +125,7 @@ export function useReaderChapterProgress({
     chapters.length,
     computeBookPercent,
     currentChapterMeta,
+    progressSaveDisabled,
   ]);
 
   const ctrl = useReaderController({
@@ -249,7 +254,8 @@ export function useReaderChapterProgress({
       setChapterScrollRatio(safeRatio);
       setChapterIndex(clamped);
 
-      if (!skipSave) {
+      // Không ghi đè tiến độ D1 khi chuyển tới chương đang bị khoá quyền đọc (vá #9)
+      if (!skipSave && !target.locked) {
         queueProgressSave(
           {
             chapterId: target.id,
@@ -309,12 +315,17 @@ export function useReaderChapterProgress({
     if (chapterIndex < chapters.length - 1) goToChapter(chapterIndex + 1, 0);
   }, [chapterIndex, chapters.length, goToChapter]);
 
-  goPrevRef.current = isPaginated ? () => paginatedRef.current?.stepPrev() : goPrevChapter;
-  goNextRef.current = isPaginated ? () => paginatedRef.current?.stepNext() : goNextChapter;
+  // Ở chế độ Lật trang, khi khung lật trang tạm gỡ do chương khoá/lỗi thì fallback sang chuyển chương (vá #26)
+  goPrevRef.current = isPaginated
+    ? () => (paginatedRef.current ? paginatedRef.current.stepPrev() : goPrevChapter())
+    : goPrevChapter;
+  goNextRef.current = isPaginated
+    ? () => (paginatedRef.current ? paginatedRef.current.stepNext() : goNextChapter())
+    : goNextChapter;
 
   const handlePaginatedRatioChange = useCallback(
     (ratio: number, isEndOfChapter: boolean) => {
-      if (!currentChapterMeta) return;
+      if (!currentChapterMeta || currentChapterMeta.locked || progressSaveDisabled) return;
       setChapterScrollRatio(ratio);
       const reachedEnd = chapterIndex === chapters.length - 1 && isEndOfChapter;
       if (reachedEnd) completedRef.current = true;
@@ -340,6 +351,7 @@ export function useReaderChapterProgress({
       completedRef,
       computeBookPercent,
       currentChapterMeta,
+      progressSaveDisabled,
       queueProgressSave,
     ],
   );
@@ -466,6 +478,7 @@ export function useReaderChapterProgress({
     searchTarget,
     restoreTargetRatioRef,
     suppressSaveRef,
+    rereadCountRef,
     overallPercent,
     computeBookPercent,
     syncChapterWords,
