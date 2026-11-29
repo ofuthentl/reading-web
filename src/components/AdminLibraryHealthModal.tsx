@@ -425,7 +425,10 @@ export function AdminLibraryHealthModal({
                               type="button"
                               onClick={() => {
                                 onClose();
-                                onOpenShelfMetadata(toShelfPrefKey(b.shelf), true);
+                                onOpenShelfMetadata(
+                                  toShelfPrefKey(b.shelf) || 'kho chưa phân loại',
+                                  true,
+                                );
                               }}
                               className="inline-flex items-center gap-1 rounded-lg border border-crimson-accent/40 bg-surface px-2.5 py-1 font-medium text-crimson-accent transition hover:bg-crimson-accent/10"
                             >

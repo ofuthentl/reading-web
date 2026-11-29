@@ -220,12 +220,14 @@ export function useCommunityReviews({
       onNotify?.('Đã cập nhật bình luận.', 'success');
       return true;
     } catch (err) {
-      if (isAuthError(err)) onApiError?.(err, 'Phiên đăng nhập đã hết hạn.');
-      else {
-        const msg = err instanceof Error ? err.message : 'Không thể cập nhật bình luận.';
-        setSubmitError(msg);
-        onNotify?.(msg, 'error');
+      if (isAuthError(err)) {
+        onApiError?.(err, 'Phiên đăng nhập đã hết hạn.');
+        return false;
       }
+      if (activeTargetRef.current !== reqKey) return false;
+      const msg = err instanceof Error ? err.message : 'Không thể cập nhật bình luận.';
+      setSubmitError(msg);
+      onNotify?.(msg, 'error');
       return false;
     } finally {
       if (activeTargetRef.current === reqKey) setEditingBusyId(null);
@@ -252,8 +254,12 @@ export function useCommunityReviews({
           : prev,
       );
     } catch (err) {
-      if (isAuthError(err)) onApiError?.(err, 'Phiên đăng nhập đã hết hạn.');
-      else onNotify?.(err instanceof Error ? err.message : 'Không thể thả biểu cảm.', 'error');
+      if (isAuthError(err)) {
+        onApiError?.(err, 'Phiên đăng nhập đã hết hạn.');
+        return;
+      }
+      if (activeTargetRef.current !== reqKey) return;
+      onNotify?.(err instanceof Error ? err.message : 'Không thể thả biểu cảm.', 'error');
     } finally {
       if (activeTargetRef.current === reqKey) setReactingId(null);
     }

@@ -94,9 +94,11 @@ export function AdminUsageGuestTable({
       const msg = err instanceof Error ? err.message : 'Không thể tải lịch sử đọc.';
       setDetailErrors((prev) => ({ ...prev, [discordUserId]: msg }));
     } finally {
-      if (abortRef.current === controller) abortRef.current = null;
-      if (!controller.signal.aborted && mountedRef.current) {
-        setLoadingUserId((prev) => (prev === discordUserId ? null : prev));
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        if (mountedRef.current) {
+          setLoadingUserId((prev) => (prev === discordUserId ? null : prev));
+        }
       }
     }
   }, [onApiError]);
@@ -105,8 +107,15 @@ export function AdminUsageGuestTable({
     (discordUserId: string) => {
       if (expandedUserId === discordUserId) {
         abortRef.current?.abort();
+        abortRef.current = null;
+        setLoadingUserId((prev) => (prev === discordUserId ? null : prev));
         setExpandedUserId(null);
         return;
+      }
+      if (expandedUserId && expandedUserId !== discordUserId) {
+        abortRef.current?.abort();
+        abortRef.current = null;
+        setLoadingUserId(null);
       }
       setExpandedUserId(discordUserId);
       void loadGuestDetail(discordUserId, false);

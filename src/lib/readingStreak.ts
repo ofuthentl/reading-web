@@ -122,8 +122,9 @@ export function computeStreakFromDays(days: readonly ReadingActivityDay[]): {
 
 export function buildLocalReaderActivityFallback(
   progress: Readonly<Record<string, ReadingProgress>>,
+  nowMs: number = Date.now(),
 ): ReaderActivityReport {
-  const now = Date.now();
+  const now = nowMs;
   const dailyMap = readLocalDailyMap();
   const activeDaySet = new Set<string>(Object.keys(dailyMap));
   let totalProgressSeconds = 0;
@@ -159,6 +160,12 @@ export function buildLocalReaderActivityFallback(
     monthReadingSeconds += d.readingSeconds;
     if (d.active) monthActiveDays += 1;
   }
+  let yearReadingSeconds = 0;
+  let yearActiveDays = 0;
+  for (const d of yearDays) {
+    yearReadingSeconds += d.readingSeconds;
+    if (d.active) yearActiveDays += 1;
+  }
   const monthlyBreakdown: MonthlyReadingPoint[] = Array.from({ length: 12 }, (_, i) => {
     const mk = `${currentYear}-${String(i + 1).padStart(2, '0')}`;
     let sec = 0;
@@ -182,8 +189,8 @@ export function buildLocalReaderActivityFallback(
     monthReadingSeconds,
     monthActiveDays,
     monthLongestStreakDays,
-    yearReadingSeconds: readingSeconds90d,
-    yearActiveDays: activeDays90d,
+    yearReadingSeconds,
+    yearActiveDays,
     yearLongestStreakDays,
     monthlyBreakdown,
     currentStreakDays,
