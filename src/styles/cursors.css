@@ -34,6 +34,8 @@
   input[type='submit']:not(:disabled),
   input[type='button']:not(:disabled),
   label[for],
+  .book-slot,
+  .reading-content mark.reader-hl,
   .cursor-pointer,
   .cursor-zoom-out {
     cursor: var(--cursor-pointer);
@@ -54,6 +56,7 @@
   }
 
   .reading-content img,
+  .reading-content svg image,
   .cursor-zoom-in,
   .cursor-crosshair {
     cursor: var(--cursor-precision);

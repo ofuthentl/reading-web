@@ -58,7 +58,7 @@
     max-width: 100%;
     height: auto;
     margin: 1.5rem auto;
-    cursor: zoom-in;
+    cursor: var(--cursor-precision, zoom-in);
   }
 
   .reading-content svg,
@@ -72,7 +72,7 @@
   }
 
   .reading-content svg image {
-    cursor: zoom-in;
+    cursor: var(--cursor-precision, zoom-in);
   }
 
   .reading-content h1,
@@ -234,7 +234,7 @@
     color: inherit;
     border-radius: 0.25rem;
     padding: 0.05em 0.12em;
-    cursor: pointer;
+    cursor: var(--cursor-pointer, pointer);
     transition: filter 150ms ease;
   }
 

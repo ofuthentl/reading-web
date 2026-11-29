@@ -73,17 +73,38 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // NetworkFirst (timeout 1.5s) cho trang gốc index.html để vừa nhận bản deploy mới nhất vừa không treo trên mạng yếu
+  // NetworkFirst cho trang gốc index.html (cache: 'no-cache' vượt HTTP cache 10p của GitHub Pages):
+  // chỉ áp dụng timeout 1.5s để fallback sang bản đệm khi thực sự có cached; nếu chưa có cached thì không abort request mạng đầu tiên.
   const isRootHtmlNavigation =
     req.mode === 'navigate' && (relPath === '/' || relPath === '/index.html');
   if (isRootHtmlNavigation) {
     const indexKey = new URL('./index.html', self.registration.scope).href;
     event.respondWith(
       (async () => {
+        const cached = await caches.match(indexKey);
+        if (!cached) {
+          try {
+            const networkRes = await fetch(req, { cache: 'no-cache' });
+            if (networkRes && networkRes.ok && networkRes.type === 'basic') {
+              const copy = networkRes.clone();
+              caches
+                .open(CACHE_NAME)
+                .then((cache) => cache.put(indexKey, copy))
+                .catch(() => undefined);
+            }
+            return networkRes;
+          } catch {
+            return Response.error();
+          }
+        }
+
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), ROOT_NAV_TIMEOUT_MS);
         try {
-          const networkRes = await fetch(req, { signal: controller.signal });
+          const networkRes = await fetch(req, {
+            cache: 'no-cache',
+            signal: controller.signal,
+          });
           clearTimeout(timer);
           if (networkRes && networkRes.ok && networkRes.type === 'basic') {
             const copy = networkRes.clone();
@@ -95,16 +116,13 @@ self.addEventListener('fetch', (event) => {
           return networkRes;
         } catch {
           clearTimeout(timer);
-          const cached = await caches.match(indexKey);
-          if (cached) return cached;
-          return fetch(req).catch(() => Response.error());
+          return cached;
         }
       })(),
     );
     return;
   }
 
-  // CacheFirst chỉ dành cho tài sản tĩnh đã gắn hash (/assets/*) và bộ icon PWA chuẩn
   const cleanPath = relPath.replace(/\?.*$/, '');
   const isHashedStaticAsset =
     cleanPath.startsWith('/assets/') && HASHED_ASSET_EXT_RE.test(cleanPath);
@@ -114,6 +132,33 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // StaleWhileRevalidate cho các tệp gốc không gắn content hash (/theme-init.js, /manifest.webmanifest, icon...)
+  if (isAllowedRootStatic) {
+    const networkUpdate = fetch(req, { cache: 'no-cache' })
+      .then((networkRes) => {
+        if (networkRes && networkRes.status === 200 && networkRes.type === 'basic') {
+          const copy = networkRes.clone();
+          return caches
+            .open(CACHE_NAME)
+            .then((cache) => cache.put(req, copy))
+            .catch(() => undefined)
+            .then(() => networkRes);
+        }
+        return networkRes;
+      })
+      .catch(() => null);
+
+    event.waitUntil(networkUpdate);
+    event.respondWith(
+      caches.match(req).then((cached) => {
+        if (cached) return cached;
+        return networkUpdate.then((networkRes) => networkRes || Response.error());
+      }),
+    );
+    return;
+  }
+
+  // CacheFirst dành riêng cho tài sản tĩnh đã gắn content hash (/assets/*)
   event.respondWith(
     caches.match(req).then((cached) => {
       if (cached) return cached;

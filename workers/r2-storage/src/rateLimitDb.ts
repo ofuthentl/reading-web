@@ -234,16 +234,21 @@ export interface LoginIpLockInfo {
   lockSeconds: number;
 }
 
+export interface ConsumeLoginAttemptResult {
+  pendingLockAlert: LoginIpLockInfo | null;
+}
+
 /**
  * Kiểm tra khoá IP và tăng đếm lần thử đăng nhập nguyên tử trong 1 `db.batch` (chống TOCTOU brute-force song song):
- * - Nếu IP đang bị khoá (`locked_until > now`): giữ nguyên bộ đếm và trả `429 Retry-After` ngay.
- * - Nếu chưa khoá: tăng `fail_count` và kích khoá mốc 5/8/12 trước khi xác thực; khi đăng nhập thành công `clearLoginFailures` xoá sạch bản ghi.
+ * - Nếu IP đã bị khoá từ trước (`prevRow.locked_until > now`): gọi `onIpLocked` ngay, giữ nguyên bộ đếm và trả `429 Retry-After`.
+ * - Nếu lượt này vừa chạm ngưỡng khoá (`updatedRow.locked_until > now`): trả về `pendingLockAlert` để route login chỉ bắn cảnh báo
+ *   khi `authenticatePasscodeOrKey` thất bại (tránh báo giả khi lần thứ 5 nhập đúng mật khẩu — Lỗi #39).
  */
 export async function consumeLoginAttempt(
   db: D1Database,
   rawIp: string,
   onIpLocked?: (info: LoginIpLockInfo) => void,
-): Promise<void> {
+): Promise<ConsumeLoginAttemptResult> {
   await ensureLoginRateLimitTable(db);
   const ipHash = await hashClientIp(rawIp);
   const now = Date.now();
@@ -320,12 +325,16 @@ export async function consumeLoginAttempt(
 
   if (updatedRow && updatedRow.locked_until > now) {
     const lockSeconds = Math.max(1, Math.ceil((updatedRow.locked_until - now) / 1000));
-    onIpLocked?.({
-      ipHashPrefix: ipHash.slice(0, 10),
-      failCount: Number(updatedRow.fail_count) || 5,
-      lockSeconds,
-    });
+    return {
+      pendingLockAlert: {
+        ipHashPrefix: ipHash.slice(0, 10),
+        failCount: Number(updatedRow.fail_count) || 5,
+        lockSeconds,
+      },
+    };
   }
+
+  return { pendingLockAlert: null };
 }
 
 export async function clearLoginFailures(db: D1Database, rawIp: string): Promise<void> {

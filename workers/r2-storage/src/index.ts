@@ -44,7 +44,7 @@ import {
   listHighlights,
   updateHighlight,
 } from './highlightsDb';
-import { clearLoginFailures, consumeLoginAttempt } from './rateLimitDb';
+import { type LoginIpLockInfo, clearLoginFailures, consumeLoginAttempt } from './rateLimitDb';
 import { getReaderActivityStats } from './readingActivityDb';
 import { getUserReaderPrefs, putUserReaderPrefs } from './readerPrefsDb';
 import { streamR2FileResponse } from './r2Files';
@@ -162,15 +162,12 @@ async function handleApi(
     if (!passcode.trim()) {
       throw new HttpError('Vui lòng nhập chìa khoá truy cập hoặc mật mã.', 400);
     }
+    const emitIpLockAlert = (info: LoginIpLockInfo) =>
+      scheduleAdminSecurityAlert(ctx, env, { kind: 'login_ip_locked', ...info });
+    let pendingLockAlert: LoginIpLockInfo | null = null;
     try {
-      await consumeLoginAttempt(env.DB, clientIp, (info) => {
-        scheduleAdminSecurityAlert(ctx, env, {
-          kind: 'login_ip_locked',
-          ipHashPrefix: info.ipHashPrefix,
-          failCount: info.failCount,
-          lockSeconds: info.lockSeconds,
-        });
-      });
+      const attempt = await consumeLoginAttempt(env.DB, clientIp, emitIpLockAlert);
+      pendingLockAlert = attempt.pendingLockAlert;
     } catch (err) {
       if (err instanceof HttpError && err.status === 429) {
         scheduleUsageEvent(ctx, env.DB, { metric: 'rate_limit_hits' });
@@ -190,6 +187,8 @@ async function handleApi(
       });
       return jsonResponse(session, 200, origin);
     } catch (err) {
+      // Lỗi #39: chỉ bắn webhook login_ip_locked ở lượt chạm ngưỡng khi xác thực thực sự thất bại
+      if (pendingLockAlert) emitIpLockAlert(pendingLockAlert);
       if (err instanceof HttpError && err.status === 401) {
         scheduleUsageEvent(ctx, env.DB, { metric: 'login_failures' });
       }
