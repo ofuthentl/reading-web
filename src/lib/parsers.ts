@@ -420,6 +420,7 @@ async function parseEpubBlob(
           if (matchedPath) {
             img.src = placeholderSrc;
             img.loading = 'lazy';
+            img.decoding = 'async';
             img.setAttribute('data-zip-path', matchedPath);
           } else {
             img.remove();

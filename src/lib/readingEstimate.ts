@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import type { GuestBlock, GuestTocItem, ReaderFontWeight, ReaderSettings } from '@/types';
+import type { GuestBlock, GuestTocItem, ReaderFontWeight, ReaderSettings, ReaderTheme } from '@/types';
 import { READER_PARAGRAPH_SPACING_EM } from '@/lib/readerConfig';
 
 export const VIETNAMESE_READING_WPM = 220;
@@ -8,6 +8,13 @@ const FONT_WEIGHT_CSS_MAP: Record<ReaderFontWeight, number> = {
   normal: 400,
   semibold: 600,
   bold: 700,
+};
+
+const READER_RULER_DIM_COLOR_MAP: Record<ReaderTheme, string> = {
+  paper: 'rgba(43, 36, 29, 0.34)',
+  sepia: 'rgba(60, 47, 30, 0.34)',
+  dark: 'rgba(230, 235, 240, 0.34)',
+  midnight: 'rgba(228, 228, 231, 0.34)',
 };
 
 const CJK_CHAR_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g;
@@ -267,5 +274,7 @@ export function buildReaderTypographyStyle(settings: ReaderSettings): CSSPropert
     ['--reader-text-align' as string]: settings.textAlign,
     ['--reader-para-indent' as string]: settings.paragraphIndent ? '1.6em' : '0px',
     ['--reader-para-gap' as string]: `${READER_PARAGRAPH_SPACING_EM[settings.paragraphSpacing]}em`,
+    ['--reader-ruler-dim-color' as string]:
+      READER_RULER_DIM_COLOR_MAP[settings.theme] ?? READER_RULER_DIM_COLOR_MAP.sepia,
   };
 }

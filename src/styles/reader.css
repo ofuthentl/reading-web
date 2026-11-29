@@ -289,7 +289,8 @@
     display: none;
   }
 
-  /* Thanh Dẫn Mắt (Reading Ruler / Focus Paragraph — D-039 Mục 8) */
+  /* Thanh Dẫn Mắt (Reading Ruler / Focus Paragraph — D-039 Mục 8):
+     Đổi màu chữ qua biến CSS thay vì opacity + transition hàng loạt để 0 GPU compositing layer trên iOS WebKit */
   .reading-content.reader-ruler-active p,
   .reading-content.reader-ruler-active blockquote,
   .reading-content.reader-ruler-active li,
@@ -297,17 +298,32 @@
   .reading-content.reader-ruler-active h2,
   .reading-content.reader-ruler-active h3,
   .reading-content.reader-ruler-active h4,
-  .reading-content.reader-ruler-active table,
+  .reading-content.reader-ruler-active table {
+    color: var(--reader-ruler-dim-color, rgba(60, 47, 30, 0.34));
+  }
+
+  .reading-content.reader-ruler-active sup a[href],
+  .reading-content.reader-ruler-active a[epub\:type~='noteref'],
+  .reading-content.reader-ruler-active a[role='doc-noteref'] {
+    color: inherit;
+  }
+
   .reading-content.reader-ruler-active figure,
   .reader-ruler-header-dim {
-    opacity: 0.32;
-    transition: opacity 160ms ease;
+    opacity: 0.34;
   }
 
   .reading-content.reader-ruler-active .reader-ruler-focus,
   .reading-content.reader-ruler-active .reader-ruler-focus p,
   .reading-content.reader-ruler-active .reader-ruler-focus li {
+    color: inherit;
     opacity: 1;
+  }
+
+  .reading-content.reader-ruler-active .reader-ruler-focus sup a[href],
+  .reading-content.reader-ruler-active .reader-ruler-focus a[epub\:type~='noteref'],
+  .reading-content.reader-ruler-active .reader-ruler-focus a[role='doc-noteref'] {
+    color: rgb(var(--color-crimson));
   }
 
   /* Bóng gáy sách giữa 2 cột ở chế độ Lật trang (D-039 Mục 7) */

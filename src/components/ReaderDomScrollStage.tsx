@@ -125,7 +125,7 @@ export function ReaderDomScrollStage({
       {currentChapter && (
         <article
           key={currentChapter.id}
-          className="fade-in mx-auto w-full min-w-0"
+          className="mx-auto w-full min-w-0"
           style={{ maxWidth: READER_WIDTH_MAX[settings.width] }}
         >
           <header className={`mb-8 border-b pb-5 text-center ${palette.border}`}>

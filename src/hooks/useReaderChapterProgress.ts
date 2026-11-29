@@ -422,6 +422,15 @@ export function useReaderChapterProgress({
   const chapterScrollRatioRef = useRef(chapterScrollRatio);
   chapterScrollRatioRef.current = chapterScrollRatio;
 
+  // Tránh ép React re-render 60Hz khi đang Tự động cuộn/cuộn tay mượt nhưng vẫn giữ chapterScrollRatioRef chính xác tức thì
+  const commitScrollRatio = useCallback((nextRatio: number) => {
+    const clamped = Math.min(1, Math.max(0, Number.isFinite(nextRatio) ? nextRatio : 0));
+    chapterScrollRatioRef.current = clamped;
+    setChapterScrollRatio((prev) =>
+      clamped === 0 || clamped === 1 || Math.abs(clamped - prev) >= 0.002 ? clamped : prev,
+    );
+  }, []);
+
   const handleUpdateSettings = useCallback(
     (patch: Partial<ReaderSettings>) => {
       if (patch.layoutMode && patch.layoutMode !== settings.layoutMode) {
@@ -449,7 +458,9 @@ export function useReaderChapterProgress({
     ctrl,
     chapterIndex,
     chapterScrollRatio,
+    chapterScrollRatioRef,
     setChapterScrollRatio,
+    commitScrollRatio,
     paginatedStartRatio,
     setPaginatedStartRatio,
     searchTarget,

@@ -4,6 +4,59 @@ import type { ReaderLightboxTarget } from '@/components/ReaderImageLightbox';
 import type { ReaderDrawerTab } from '@/components/ReaderTocDrawer';
 import { useActiveReadingTimer } from '@/hooks/useActiveReadingTimer';
 
+export interface ImmersiveScrollTracker {
+  lastTop: number;
+  anchorTop: number;
+  direction: -1 | 0 | 1;
+}
+
+export type ImmersiveScrollAction = 'hide' | 'show' | 'none';
+
+/**
+ * Theo dõi quãng cuộn tích luỹ để bật/tắt `Immersive Mode`:
+ * - Giữ điểm neo `anchorTop` cho tới khi đổi chiều cuộn hoặc vượt ngưỡng ẩn (`> 24px`) / hiện (`< -18px`),
+ *   giúp Tự động cuộn (`+1–2 px/frame`) và vuốt tay chậm vẫn tự ẩn Header/Footer đúng chuẩn.
+ */
+export function stepImmersiveScrollTracker(
+  tracker: ImmersiveScrollTracker,
+  currentTop: number,
+  suppressed: boolean,
+): ImmersiveScrollAction {
+  if (suppressed) {
+    tracker.lastTop = currentTop;
+    tracker.anchorTop = currentTop;
+    tracker.direction = 0;
+    return 'none';
+  }
+  if (currentTop < 48) {
+    tracker.lastTop = currentTop;
+    tracker.anchorTop = currentTop;
+    tracker.direction = 0;
+    return 'show';
+  }
+
+  const step = currentTop - tracker.lastTop;
+  if (step === 0) return 'none';
+
+  const nextDir: -1 | 1 = step > 0 ? 1 : -1;
+  if (tracker.direction !== 0 && nextDir !== tracker.direction) {
+    tracker.anchorTop = tracker.lastTop;
+  }
+  tracker.direction = nextDir;
+  tracker.lastTop = currentTop;
+
+  const accumulated = currentTop - tracker.anchorTop;
+  if (accumulated > 24 && currentTop > 120) {
+    tracker.anchorTop = currentTop;
+    return 'hide';
+  }
+  if (accumulated < -18) {
+    tracker.anchorTop = currentTop;
+    return 'show';
+  }
+  return 'none';
+}
+
 interface UseReaderControllerOptions {
   initialCompleted: boolean;
   completedRef?: MutableRefObject<boolean>;
@@ -40,6 +93,11 @@ export function useReaderController({
   const [lightboxTarget, setLightboxTarget] = useState<ReaderLightboxTarget | null>(null);
 
   const lastScrollTopRef = useRef(0);
+  const immersiveTrackerRef = useRef<ImmersiveScrollTracker>({
+    lastTop: 0,
+    anchorTop: 0,
+    direction: 0,
+  });
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingProgressRef = useRef<ReadingProgress | null>(null);
   const fallbackProgressRef = useRef<ReadingProgress | null>(fallbackProgress);
@@ -126,16 +184,20 @@ export function useReaderController({
   }, []);
 
   const updateImmersiveOnScroll = useCallback((currentTop: number, suppressed: boolean) => {
-    const delta = currentTop - lastScrollTopRef.current;
-    if (!suppressed) {
-      if (delta > 24 && currentTop > 120) {
-        setImmersiveHidden(true);
-        setSettingsOpen(false);
-      } else if (delta < -18 || currentTop < 48) {
-        setImmersiveHidden(false);
-      }
+    const tracker = immersiveTrackerRef.current;
+    if (lastScrollTopRef.current !== tracker.lastTop) {
+      tracker.lastTop = lastScrollTopRef.current;
+      tracker.anchorTop = lastScrollTopRef.current;
+      tracker.direction = 0;
     }
-    lastScrollTopRef.current = currentTop;
+    const action = stepImmersiveScrollTracker(tracker, currentTop, suppressed);
+    lastScrollTopRef.current = tracker.lastTop;
+    if (action === 'hide') {
+      setImmersiveHidden(true);
+      setSettingsOpen(false);
+    } else if (action === 'show') {
+      setImmersiveHidden(false);
+    }
   }, []);
 
   useEffect(() => {

@@ -1,22 +1,26 @@
 # HANDOFF
-Cập nhật: 2026-11-28 16:50 | Nhánh: fix/books-etag-stale-session | Build: 🟢 XANH (`typecheck`, `lint`, `41/41` test, `build` `54.13 kB`, `check:bundle`, Worker `tsc`)
-Nhiệm vụ hiện tại: **Vá lỗi kẹt vòng lặp "Phiên truy cập 24 giờ đã hết hạn" ngay khi đăng nhập key Discord mới trên Chromium (`GET /api/books` ETag / HTTP Disk Cache) — Đã deploy Worker production & push nhánh sẵn sàng tạo PR**.
+Cập nhật: 2026-11-29 13:06 | Nhánh: fix/ios-reader-crash-autoscroll | Build: 🟢 XANH (`typecheck`, `lint` 0 lỗi/0 cảnh báo, `48/48` test, `build` `54.12 kB`, `check:bundle`)
+Nhiệm vụ hiện tại: **Vá lỗi trắng nửa dưới + sập tab trên iOS Chrome (`WKWebView` OOM) và lỗi Tự động cuộn không ẩn thanh Header/Footer — Đã hoàn tất kiểm thử & sẵn sàng tạo PR vào `main`**.
 Sổ khác: AGENTS.md (luật) · docs/ARCHITECTURE.md · docs/DECISIONS.md
 
 ## Đang làm dở
-- Đã deploy Worker bản vá lên production và push nhánh `fix/books-etag-stale-session`; chỉ còn mở PR vào `main` và merge khi CI xanh để deploy phần Frontend lên `https://ofu.lol`.
+- Chưa có phần dở; chỉ cần mở Pull Request từ `fix/ios-reader-crash-autoscroll` vào `main` và merge khi CI xanh để deploy lên `https://ofu.lol` (không sửa Cloudflare Worker).
 
 ## Xong trong nhánh này
-- **Worker (`workers/r2-storage/src/booksEtag.ts`, `workers/r2-storage/src/index.ts`):**
-  - Đổi `Cache-Control` của `GET /api/books` từ `private, no-cache` sang `private, no-store` để chặn HTTP Disk Cache của Chromium lưu phản hồi và tự đính `If-None-Match` cũ khi đổi token `Authorization`.
-  - Nâng prefix Weak ETag từ `v1` lên `v2` (`W/"v2-<role>-<32hex>"`) và đưa `sessionScope` (`sessionId ?? tokenSignature`) + `sessionExpiresAt` thực vào đầu vào băm: tự chữa tức thì mọi trình duyệt đang dính cache `v1` cũ ngay lần đăng nhập kế tiếp, đồng thời vẫn giữ nguyên `304 Not Modified` trong cùng phiên.
-- **Frontend (`src/lib/libraryStateCache.ts`, `src/lib/api.ts`):**
-  - Thêm `cache: 'no-store'` cho `apiFetch('/api/books', ...)` và tách helper `resolveBooksResponseSession` để `304` hoặc payload cache cũ không bao giờ hạ `expiresAt` thấp hơn token hiện hành.
-- **Kiểm thử & Tài liệu (`tests/booksEtagSessionIsolation.test.ts`, `tests/wave2AdminAndEtag.test.ts`, `docs/ARCHITECTURE.md`):**
-  - Bổ sung test hồi quy 2 phiên liên tiếp của cùng 1 tài khoản Discord + test `resolveBooksResponseSession` (`41/41` pass) và kiểm chứng trực tiếp trên Chrome thật.
+- **Chống sập tab & trắng trang trên iOS `WKWebView` (`src/components/ReaderDomScrollStage.tsx`, `src/styles/reader.css`, `src/lib/readingEstimate.ts`, `src/hooks/useDomReadingRuler.ts`, `src/lib/parsers.ts`, `src/components/ReaderView.tsx`):**
+  - Bỏ animation `fade-in` (`opacity + transform`) khỏi thẻ `<article>` bọc toàn bộ chương dài để không cấp phát GPU backing layer khổng lồ trên iOS.
+  - Chuyển Thanh dẫn mắt khối chữ sang đổi màu `--reader-ruler-dim-color` theo 4 theme đọc (0 `opacity < 1`, 0 `transition: opacity` trên hàng trăm thẻ `<p>`).
+  - Cache danh sách khối cấp cao nhất và dùng tìm nhị phân `O(log N)` (`selectRulerFocusIndices`) + chỉ ghi delta `classList` trong `useDomReadingRuler`.
+  - Gắn `img.decoding = 'async'` cho ảnh EPUB nạp lười và tắt prefetch ảnh chương kế tiếp sau `150ms` trên thiết bị di động hạn chế RAM (`isConstrainedMobileDevice()`).
+- **Tự động cuộn & hiệu năng cuộn (`src/hooks/useReaderController.ts`, `src/hooks/useReaderChapterProgress.ts`, `src/components/ReaderScrollEnhancements.tsx`, `src/components/ReaderView.tsx`, `src/components/GuestCanvasReader.tsx`):**
+  - Sửa `updateImmersiveOnScroll` bằng `stepImmersiveScrollTracker` tích luỹ quãng cuộn theo điểm neo `anchorTop` → Tự động cuộn (`+1–2 px/frame`) và vuốt chậm đều tự ẩn Header/Footer sau `> 24px` và hiện lại khi cuộn ngược `> 18px`.
+  - Hạ thanh `ReaderAutoScrollBar` sát mép dưới (`bottom-4`, `opacity-80`) khi `immersiveHidden` bật và dùng `commitScrollRatio` (ngưỡng `0.002`) để cắt re-render React 60Hz khi cuộn.
+- **Kiểm thử & Kế hoạch (`tests/readerImmersiveAndRuler.test.ts`, `docs/plans/ios-reader-crash-and-autoscroll.md`, `docs/ARCHITECTURE.md`):**
+  - Bổ sung 7 unit test hồi quy mới (`48/48` pass).
 
 ## Bước tiếp theo
-1. Mở Pull Request trên GitHub từ `fix/books-etag-stale-session` vào `main`, chờ CI xanh và merge để tự deploy Frontend lên `https://ofu.lol`.
+1. Mở Pull Request trên GitHub từ `fix/ios-reader-crash-autoscroll` vào `main`, chờ CI xanh và merge để tự deploy Frontend lên `https://ofu.lol`.
+2. Kiểm tra lại trực tiếp trên iPhone (đóng/mở lại chương dài + bật Tự động cuộn).
 
 ## Lỗi / chặn
-- Không có lỗi/chặn. Giữ nguyên các tệp/thư mục chưa theo dõi sẵn ở thư mục gốc (`Gemini_Generated_Image_*.png`, `IMG_4018.JPG`, `hatsune-miku_.../`).
+- Không có lỗi/chặn. Giữ nguyên các tệp/thư mục chưa theo dõi sẵn ở thư mục gốc (`Gemini_Generated_Image_*.png`, `IMG_4018.JPG`, `Loi/`, `hatsune-miku_.../`).
