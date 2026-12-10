@@ -18,6 +18,8 @@ import {
 import {
   buildDiscordReleaseMessagePayload,
   formatReleaseVolumeSummary,
+  sortBooksNaturally,
+  summarizeGroupAuthors,
 } from '../workers/r2-storage/src/discordReleaseFormat';
 import { getAdminGuestUsageDetail } from '../workers/r2-storage/src/usageDb';
 import {
@@ -398,6 +400,34 @@ describe('Worker shelfRelationsDb & discordReleaseFormat (Phase 1.4)', () => {
     const embeds = payload.embeds as Array<{ title: string; image?: { url: string } }>;
     assert.ok(embeds[0].title.includes('\\*Series\\*'));
     assert.equal(embeds[0].image?.url, 'attachment://cover.jpg');
+
+    // Kiểm tra bỏ chữ Nhật trong tên tác giả & sắp xếp Ngoại truyện / SS Tập N / Thượng→Trung→Hạ
+    assert.equal(
+      summarizeGroupAuthors([
+        { title: 'SAO - Tập 1', author: 'Reki Kawahara (川原礫)' },
+        { title: 'SAO - Tập 2', author: '川原礫' },
+      ]),
+      'Reki Kawahara',
+    );
+    const orderedRelease = sortBooksNaturally([
+      { title: 'SAO - Ngoại truyện 1', shelf: 'SAO' },
+      { title: 'SAO - Tập 3 Hạ', shelf: 'SAO' },
+      { title: 'SAO - SS Tập 3', shelf: 'SAO' },
+      { title: 'SAO - Tập 3 Thượng', shelf: 'SAO' },
+      { title: 'SAO - Tập 3 Trung', shelf: 'SAO' },
+      { title: 'SAO - Tập 1', shelf: 'SAO' },
+    ]);
+    assert.deepEqual(
+      orderedRelease.map((b) => b.title),
+      [
+        'SAO - Tập 1',
+        'SAO - Tập 3 Thượng',
+        'SAO - Tập 3 Trung',
+        'SAO - Tập 3 Hạ',
+        'SAO - SS Tập 3',
+        'SAO - Ngoại truyện 1',
+      ],
+    );
   });
 
   it('progressDb + booksDb + usageDb lưu và trả bookPercent chuẩn (tương thích ngược bản ghi cũ NULL)', async () => {

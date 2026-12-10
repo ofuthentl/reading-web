@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { Book, ShelfGroup } from '@/types';
-import { getBookSortTitle, pickClothCoverColor } from '@/lib/bookMetadata';
+import { buildBookSortMeta, getBookSortTitle, pickClothCoverColor } from '@/lib/bookMetadata';
 import { extractVolumeNumber } from '@/lib/shelfSummary';
 import { useCoverUrl } from '@/hooks/useCoverUrl';
 
@@ -14,17 +14,24 @@ function pickShelfFanBooks(shelf: ShelfGroup, primaryCoverBook: Book | null): Bo
   const candidates = shelf.books
     .filter((b) => b.id !== primaryId)
     .map((book, idx) => {
-      const vol = extractVolumeNumber(getBookSortTitle(book));
+      const effectiveTitle = getBookSortTitle(book);
+      const sortMeta = buildBookSortMeta(effectiveTitle, book.author, shelf.name);
+      const vol =
+        sortMeta.hasVolumeNum === 0 ? sortMeta.volumeNum : extractVolumeNumber(effectiveTitle);
       return {
         book,
         idx,
         hasCover: Boolean(book.cover_key),
+        isSideOrSS: sortMeta.sideStoryTier === 1 || sortMeta.isVolumeSS === 1,
         vol: vol !== null && vol > 0 ? vol : Number.POSITIVE_INFINITY,
+        partOrder: sortMeta.partOrder,
       };
     })
     .sort((a, b) => {
       if (a.hasCover !== b.hasCover) return a.hasCover ? -1 : 1;
+      if (a.isSideOrSS !== b.isSideOrSS) return a.isSideOrSS ? 1 : -1;
       if (a.vol !== b.vol) return a.vol - b.vol;
+      if (a.partOrder !== b.partOrder) return a.partOrder - b.partOrder;
       return a.idx - b.idx;
     });
 
