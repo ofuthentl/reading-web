@@ -7,6 +7,14 @@ import {
   isTranslatedSubtitleForSeries,
 } from '@/lib/authorHeuristics';
 import {
+  buildBookSortMeta,
+  compareVietnameseText,
+  extractBookPartOrder,
+  sortBooksByMeta,
+  type BookPartOrder,
+  type BookSortMeta,
+} from '@/lib/bookSorting';
+import {
   TITLE_ENDS_WITH_BARE_VOL_RE,
   VOLUME_SEGMENT_RE,
   VOLUME_WITH_SUBTITLE_RE,
@@ -19,9 +27,13 @@ export {
   TITLE_ENDS_WITH_BARE_VOL_RE,
   VOLUME_SEGMENT_RE,
   VOLUME_WITH_SUBTITLE_RE,
+  buildBookSortMeta,
+  extractBookPartOrder,
   isLikelyVolumeSubtitle,
   isVolumeOrSubtitleSegment,
   titleEndsWithBareVolume,
+  type BookPartOrder,
+  type BookSortMeta,
 };
 
 const UNKNOWN_AUTHOR = 'Không rõ tác giả';
@@ -102,7 +114,7 @@ export function splitMisplacedTitleAndAuthor(
   const remainingAuthorParts: string[] = [];
   for (let i = 0; i < rest.length; i += 1) {
     const seg = rest[i];
-    if (isReleaseMetadataNoise(seg)) continue;
+    if (isReleaseMetadataNoise(seg) || !cleanAuthorCandidate(seg)) continue;
     const prevEnd = moved.length > 0 ? moved[moved.length - 1] : cleanTitle;
     const afterBareVol = Boolean(prevEnd && titleEndsWithBareVolume(prevEnd));
     const isLast = i === rest.length - 1;
@@ -210,27 +222,8 @@ export function formatBytes(bytes: number): string {
   return `${value.toFixed(idx >= 2 ? 2 : 0)} ${units[idx]}`;
 }
 
-function normalizeSortKey(value: string): string {
-  return value
-    .trim()
-    .replace(/\s*[-–—_:|]+\s*/g, ' ')
-    .replace(/\s+/g, ' ');
-}
-
-function compareVietnameseText(a: string, b: string): number {
-  const keyA = normalizeSortKey(a);
-  const keyB = normalizeSortKey(b);
-  const primary = keyA.localeCompare(keyB, 'vi', { numeric: true, sensitivity: 'base' });
-  if (primary !== 0) return primary;
-  return keyA.localeCompare(keyB, 'vi', { numeric: true, sensitivity: 'variant' });
-}
-
 export function sortBooksByTitle(books: Book[]): Book[] {
-  return [...books].sort((a, b) => {
-    const byTitle = compareVietnameseText(getBookSortTitle(a), getBookSortTitle(b));
-    if (byTitle !== 0) return byTitle;
-    return compareVietnameseText(a.author, b.author);
-  });
+  return sortBooksByMeta(books, getBookSortTitle);
 }
 
 export function groupBooksIntoShelves(books: Book[]): ShelfGroup[] {

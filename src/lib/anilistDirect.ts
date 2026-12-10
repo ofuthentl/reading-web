@@ -1,4 +1,5 @@
 import type { AniListNovelCandidate } from '@/types';
+import { cleanAuthorCandidate } from '@/lib/authorHeuristics';
 import { PRESET_SHELF_TAGS } from '@/lib/shelfTagPresets';
 
 const ANILIST_GRAPHQL_URL = 'https://graphql.anilist.co';
@@ -69,7 +70,7 @@ query SearchLightNovels($search: String!, $perPage: Int!) {
       startDate { year }
       tags { name rank isMediaSpoiler isGeneralSpoiler }
       staff(perPage: 8, sort: [RELEVANCE, ID]) {
-        edges { role node { name { full native } } }
+        edges { role node { name { full } } }
       }
     }
   }
@@ -94,7 +95,7 @@ interface RawMedia {
   staff?: {
     edges?: Array<{
       role?: string | null;
-      node?: { name?: { full?: string | null; native?: string | null } | null } | null;
+      node?: { name?: { full?: string | null } | null } | null;
     } | null> | null;
   } | null;
 }
@@ -120,7 +121,7 @@ function cleanDescription(raw: string | null | undefined): string | null {
 function pickAuthor(media: RawMedia): string | null {
   let fallback: string | null = null;
   for (const edge of media.staff?.edges || []) {
-    const name = edge?.node?.name?.full?.trim() || edge?.node?.name?.native?.trim() || '';
+    const name = cleanAuthorCandidate(edge?.node?.name?.full || '');
     if (!name) continue;
     const role = (edge?.role || '').toLowerCase();
     if (/story|author|original|writer|creator/.test(role)) return name.normalize('NFC');
