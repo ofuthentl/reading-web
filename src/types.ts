@@ -240,11 +240,26 @@ export type GuestBookSearchMatch = {
   matchCount: number;
 };
 
+export type DiscordGuildRole = {
+  id: string;
+  name: string;
+  color: number;
+  position: number;
+  managed: boolean;
+};
+
+export type AccessGrantRole = {
+  roleId: string;
+  roleName: string | null;
+  createdAt?: number;
+};
+
 export type ShelfAccessMode = 'public' | 'restricted';
 
 export type ShelfAccessSummary = {
   mode: 'restricted';
   allowedCount: number;
+  allowedRoleCount?: number;
 };
 
 export type ShelfAccessGrantUser = {
@@ -259,6 +274,7 @@ export type ShelfAccessRuleDetail = {
   mode: 'restricted';
   updatedAt: number;
   allowedUsers: ShelfAccessGrantUser[];
+  allowedRoles?: AccessGrantRole[];
 };
 
 export type BookAccessMode = 'inherit' | 'public' | 'restricted';
@@ -266,7 +282,14 @@ export type BookAccessMode = 'inherit' | 'public' | 'restricted';
 export type BookAccessSummary = {
   mode: BookAccessMode;
   allowedCount: number;
+  allowedRoleCount?: number;
   lockedChapterCount: number;
+};
+
+export type PopularOverrideInfo = {
+  sortOrder: number;
+  expiresAt: number | null;
+  updatedAt: number;
 };
 
 export type ShelfRelationType = 'sequel' | 'spinoff' | 'same_universe';

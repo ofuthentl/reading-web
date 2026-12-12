@@ -21,7 +21,7 @@ export interface ShelfDetailHeroProps {
   onOpenBatchNotes?: () => void;
   onManageAccess?: () => void;
   onManageRelations?: () => void;
-  onAnnounceDiscord?: () => Promise<void> | void;
+  onAnnounceDiscord?: (options: { pingRole: boolean }) => Promise<void> | void;
   announcingDiscord?: boolean;
   onToggleFavorite?: (shelfName: string, nextFavorite: boolean) => void;
   onTogglePlanToRead?: (shelfName: string, nextPlanToRead: boolean) => void;

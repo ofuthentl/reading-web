@@ -3,6 +3,7 @@ import type {
   AuthRole,
   Book,
   CustomCollection,
+  PopularOverrideInfo,
   ReadingProgress,
   ShelfGroup,
   ShelfRatingSummary,
@@ -10,6 +11,7 @@ import type {
 import { BookInfoModal } from '@/components/BookInfoModal';
 import { ReadingStatsModal } from '@/components/ReadingStatsModal';
 import type { BookOpenJumpTarget } from '@/hooks/useBookReader';
+import type { ToastType } from '@/hooks/useToast';
 
 const LazyCommandPaletteModal = lazy(() =>
   import('@/components/CommandPaletteModal').then((mod) => ({ default: mod.CommandPaletteModal })),
@@ -34,6 +36,7 @@ export interface Library2DDialogsHostProps {
   shelfAltTitles?: Readonly<Record<string, string[]>>;
   shelfRatings?: Readonly<Record<string, ShelfRatingSummary>>;
   progress: Record<string, ReadingProgress>;
+  popularOverrides?: Readonly<Record<string, PopularOverrideInfo>>;
   planToReadBookIds?: ReadonlySet<string>;
   sessionRole?: AuthRole;
   dailyGoalMinutes?: number;
@@ -55,9 +58,14 @@ export interface Library2DDialogsHostProps {
   onTogglePlanToReadBook?: (book: Book, nextPlanToRead: boolean) => void;
   onEditBook?: (book: Book) => void;
   onManageBookAccess?: (book: Book) => void;
+  onPopularOverridesChanged?: (
+    popularOverrides: Record<string, PopularOverrideInfo>,
+    weeklyPopular: string[],
+  ) => void;
   onOpenLibraryHealth?: () => void;
   onOpenCacheManager?: () => void;
   onApiError?: (err: unknown, fallbackMessage: string) => void;
+  onNotify?: (message: string, type?: ToastType) => void;
 }
 
 export function Library2DDialogsHost({
@@ -74,6 +82,7 @@ export function Library2DDialogsHost({
   shelfAltTitles,
   shelfRatings,
   progress,
+  popularOverrides,
   planToReadBookIds,
   sessionRole = 'owner',
   dailyGoalMinutes,
@@ -95,9 +104,11 @@ export function Library2DDialogsHost({
   onTogglePlanToReadBook,
   onEditBook,
   onManageBookAccess,
+  onPopularOverridesChanged,
   onOpenLibraryHealth,
   onOpenCacheManager,
   onApiError,
+  onNotify,
 }: Library2DDialogsHostProps) {
   return (
     <>
@@ -106,6 +117,10 @@ export function Library2DDialogsHost({
         progress={inspectedBook ? progress[inspectedBook.id] : undefined}
         isPlanToRead={Boolean(inspectedBook && planToReadBookIds?.has(inspectedBook.id))}
         sessionRole={sessionRole}
+        popularOverride={
+          sessionRole === 'owner' && inspectedBook ? popularOverrides?.[inspectedBook.id] : undefined
+        }
+        allBookIds={sessionRole === 'owner' ? books.map((b) => b.id) : undefined}
         onClose={onCloseInspect}
         onOpenBook={onOpenBook}
         onJumpToShelf={onJumpToShelf}
@@ -116,6 +131,9 @@ export function Library2DDialogsHost({
         onTogglePlanToRead={onTogglePlanToReadBook}
         onEditBook={onEditBook}
         onManageBookAccess={onManageBookAccess}
+        onPopularOverridesChanged={sessionRole === 'owner' ? onPopularOverridesChanged : undefined}
+        onApiError={onApiError}
+        onNotify={onNotify}
       />
 
       <ReadingStatsModal

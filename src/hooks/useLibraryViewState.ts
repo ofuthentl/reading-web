@@ -33,29 +33,17 @@ import {
 } from '@/lib/libraryFiltering';
 import { isKnownAuthor } from '@/lib/shelfPlacement';
 import { sortShelvesFavoriteFirst, toShelfPrefKey } from '@/lib/shelfPrefs';
-import { runWithViewTransition } from '@/hooks/useCardReveal';
+import {
+  LIBRARY_TAB_STORAGE_KEY,
+  useLibraryNavigationScroll,
+} from '@/hooks/useLibraryNavigationScroll';
 
-export { computeBookProgressPercent, normalizeSearchText, selectContinueReadingBooks };
-
-export const LIBRARY_TAB_STORAGE_KEY = 'ofu-library-active-tab';
-
-function readStoredLibraryTab(): LibraryTab {
-  try {
-    const raw = localStorage.getItem(LIBRARY_TAB_STORAGE_KEY);
-    if (raw === 'library' || raw === 'support') return raw;
-    return 'home';
-  } catch {
-    return 'home';
-  }
-}
-
-function writeStoredLibraryTab(tab: LibraryTab) {
-  try {
-    localStorage.setItem(LIBRARY_TAB_STORAGE_KEY, tab);
-  } catch {
-    // Ignore storage quota or private mode errors
-  }
-}
+export {
+  LIBRARY_TAB_STORAGE_KEY,
+  computeBookProgressPercent,
+  normalizeSearchText,
+  selectContinueReadingBooks,
+};
 
 export interface LibraryCatalogStateOptions {
   shelfAltTitles?: Readonly<Record<string, string[]>>;
@@ -131,8 +119,6 @@ export function useLibraryViewState(
   const planToReadBookIds = catalogOptions?.planToReadBookIds;
   const collections = catalogOptions?.collections;
 
-  const [activeTab, setActiveTabState] = useState<LibraryTab>(readStoredLibraryTab);
-  const [openedLibraryShelfKey, setOpenedLibraryShelfKey] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [authorFilter, setAuthorFilter] = useState('');
   const [includedTags, setIncludedTags] = useState<string[]>([]);
@@ -144,6 +130,21 @@ export function useLibraryViewState(
   const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+
+  const resetSelectionState = useCallback(() => {
+    setSelectionMode(false);
+    setSelectedIds(new Set());
+  }, []);
+
+  const {
+    activeTab,
+    openedLibraryShelfKey,
+    setOpenedLibraryShelfKey,
+    setActiveTab,
+    openLibraryShelf,
+    closeLibraryShelf,
+    jumpToLibraryCatalogTop,
+  } = useLibraryNavigationScroll({ onClearSelectionState: resetSelectionState });
 
   useEffect(() => {
     if (selectionResetKey) {
@@ -199,45 +200,23 @@ export function useLibraryViewState(
       setSelectionMode(false);
       setSelectedIds(new Set());
     }
-  }, [openedLibraryShelfKey, allShelves]);
+  }, [openedLibraryShelfKey, allShelves, setOpenedLibraryShelfKey]);
 
   const openedLibraryShelf = useMemo(() => {
     if (!openedLibraryShelfKey) return null;
     return allShelves.find((shelf) => shelf.key === openedLibraryShelfKey) ?? null;
   }, [allShelves, openedLibraryShelfKey]);
 
-  const setActiveTab = useCallback((tab: LibraryTab) => {
-    setActiveTabState(tab);
-    writeStoredLibraryTab(tab);
-    setOpenedLibraryShelfKey(null);
-    // Lỗi #20: mọi lần chuyển tab đều tự tắt selectionMode & xoá selectedIds
-    setSelectionMode(false);
-    setSelectedIds(new Set());
-  }, []);
-
-  const openLibraryShelf = useCallback((shelfKey: string) => {
-    runWithViewTransition(() => {
-      setOpenedLibraryShelfKey(shelfKey);
-      setSelectionMode(false);
-      setSelectedIds(new Set());
-    });
-  }, []);
-
-  const closeLibraryShelf = useCallback(() => {
-    runWithViewTransition(() => {
-      setOpenedLibraryShelfKey(null);
-      setSelectionMode(false);
-      setSelectedIds(new Set());
-    });
-  }, []);
-
-  const syncRenamedShelf = useCallback((oldName: string, newName: string) => {
-    const oldKey = toShelfPrefKey(oldName);
-    const newKey = toShelfPrefKey(newName);
-    if (!oldKey || !newKey || oldKey === newKey) return;
-    setOpenedLibraryShelfKey((prev) => (prev === oldKey ? newKey : prev));
-    setActiveShelfKey((prev) => (prev === oldKey ? newKey : prev));
-  }, []);
+  const syncRenamedShelf = useCallback(
+    (oldName: string, newName: string) => {
+      const oldKey = toShelfPrefKey(oldName);
+      const newKey = toShelfPrefKey(newName);
+      if (!oldKey || !newKey || oldKey === newKey) return;
+      setOpenedLibraryShelfKey((prev) => (prev === oldKey ? newKey : prev));
+      setActiveShelfKey((prev) => (prev === oldKey ? newKey : prev));
+    },
+    [setOpenedLibraryShelfKey],
+  );
 
   const continueReadingBooks = useMemo(
     () => selectContinueReadingBooks(books, progress),
@@ -298,41 +277,37 @@ export function useLibraryViewState(
     setExcludedTags([]);
   }, []);
 
-  const filterByAuthor = useCallback((rawAuthor: string) => {
-    const clean = rawAuthor.trim();
-    if (!clean || !isKnownAuthor(clean)) return;
-    setActiveTabState('library');
-    writeStoredLibraryTab('library');
-    setOpenedLibraryShelfKey(null);
-    setSelectionMode(false);
-    setSelectedIds(new Set());
-    setSearchQuery('');
-    setStatusFilter('all');
-    setActiveShelfKey(null);
-    setActiveCollectionId(null);
-    setIncludedTags([]);
-    setExcludedTags([]);
-    setAuthorFilter(clean);
-    if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, []);
+  const filterByAuthor = useCallback(
+    (rawAuthor: string) => {
+      const clean = rawAuthor.trim();
+      if (!clean || !isKnownAuthor(clean)) return;
+      jumpToLibraryCatalogTop();
+      setSearchQuery('');
+      setStatusFilter('all');
+      setActiveShelfKey(null);
+      setActiveCollectionId(null);
+      setIncludedTags([]);
+      setExcludedTags([]);
+      setAuthorFilter(clean);
+    },
+    [jumpToLibraryCatalogTop],
+  );
 
-  const filterByTag = useCallback((rawTag: string) => {
-    const clean = rawTag.trim().replace(/\s+/g, ' ');
-    if (!clean) return;
-    setActiveTabState('library');
-    writeStoredLibraryTab('library');
-    setOpenedLibraryShelfKey(null);
-    setSelectionMode(false);
-    setSelectedIds(new Set());
-    setSearchQuery('');
-    setAuthorFilter('');
-    setStatusFilter('all');
-    setActiveShelfKey(null);
-    setActiveCollectionId(null);
-    setExcludedTags([]);
-    setIncludedTags([clean]);
-    if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, []);
+  const filterByTag = useCallback(
+    (rawTag: string) => {
+      const clean = rawTag.trim().replace(/\s+/g, ' ');
+      if (!clean) return;
+      jumpToLibraryCatalogTop();
+      setSearchQuery('');
+      setAuthorFilter('');
+      setStatusFilter('all');
+      setActiveShelfKey(null);
+      setActiveCollectionId(null);
+      setExcludedTags([]);
+      setIncludedTags([clean]);
+    },
+    [jumpToLibraryCatalogTop],
+  );
 
   const libraryShelves = useMemo(() => {
     const matched = allShelves.filter((shelf) => {

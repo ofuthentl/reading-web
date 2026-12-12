@@ -1,24 +1,21 @@
 # HANDOFF
-Cập nhật: 2026-12-10 13:45 | Nhánh: fix/author-cjk-and-book-sorting | Build: 🟢 XANH (`typecheck`, Worker `tsc`, `lint` 0/0, `77/77` test pass, `build`, `bundle 54.21 kB <= 86.04 kB`)
-Nhiệm vụ hiện tại: **Bỏ tên gốc Nhật/CJK khỏi trường tác giả & nâng cấp sắp xếp Ngoại truyện / SS Tập N / Thượng → Trung → Hạ**.
+Cập nhật: 2026-12-12 20:25 | Nhánh: feat/scroll-discord-ping-and-role-access | Build: 🟢 XANH (`typecheck`, Worker `tsc`, `lint` 0/0, `test` pass, `build`, `bundle <= 86.04 kB`)
+Nhiệm vụ hiện tại: **Hoàn tất nhánh `feat/scroll-discord-ping-and-role-access` (đã đồng bộ `origin/main`): Cuộn đầu trang + Ping Discord + Role Discord đặc biệt & Đồng bộ khoá Chương (`D-048`) + Admin Ghim "Thịnh hành tuần này" (`D-049`)**.
 Sổ khác: AGENTS.md (luật) · docs/ARCHITECTURE.md · docs/DECISIONS.md
 
 ## Đang làm dở
-- Không còn việc làm dở; đã hoàn tất thay đổi, unit test và kiểm tra CI xanh trên nhánh `fix/author-cjk-and-book-sorting`.
+- Đã giải quyết xung đột `HANDOFF.md` với `origin/main` (gộp sẵn bản sửa CJK & sắp xếp Ngoại truyện/Thượng-Trung-Hạ từ PR #43), sẵn sàng merge PR vào `main`.
 
 ## Xong trong nhánh này
-- **Lọc bỏ tên gốc Nhật/CJK ở tác giả (`authorHeuristics.ts`, `bookMetadata.ts`, `anilistDirect.ts`, `anilistProxy.ts`, `discordReleaseFormat.ts`, `shelfBatchHelpers.ts`):**
-  - Thêm `stripCjkFromAuthor` trong `cleanAuthorCandidate`: tự bỏ phần chữ Nhật/Hán/Hàn trong ngoặc (`Reki Kawahara (川原礫)` → `Reki Kawahara`), phân cách `, /` (`Reki Kawahara, 川原礫` → `Reki Kawahara`), đảo ngoặc (`川原礫 (Reki Kawahara)` → `Reki Kawahara`) và loại chuỗi thuần CJK (không để lọt lên tiêu đề sách cũ trong `splitMisplacedTitleAndAuthor`).
-  - Bỏ fallback `name.native` khi lấy tên tác giả từ AniList ở cả Frontend (`anilistDirect.ts`) lẫn Worker (`anilistProxy.ts`), đồng bộ lọc CJK ở thông báo Discord (`discordReleaseFormat.ts`).
-- **Nâng cấp sắp xếp truyện (`src/lib/bookSorting.ts`, `bookMetadata.ts`, `shelfSummary.ts`, `ShelfFanStack.tsx`, `discordReleaseFormat.ts`):**
-  - Đẩy mọi tập Ngoại truyện / Phiên ngoại / Side Story / Short Story / Extra / Special / Bonus / EX / SP / Gaiden / SS lẻ ra sau toàn bộ chính truyện trong cùng bộ.
-  - Giữ `SS Tập N` / `Tập N SS` / `Vol N SS` ngay sau đúng `Tập N` (sau cả `Tập N Hạ`, trước `Tập N.5` / `Tập N+1`).
-  - Sắp xếp đúng thứ tự `Thượng → Trung → Hạ` (hỗ trợ cả tập có số, tập không số nhiều arc kiểu Monogatari và Ngoại truyện, chặn bắt nhầm từ ghép tiếng Việt) cùng số tập La Mã `I..XX`; cập nhật ưu tiên chọn bìa kệ (`pickShelfCoverBook`) & quạt bìa (`ShelfFanStack`) ưu tiên chính truyện Tập 1/Thượng.
-- **Unit test & tài liệu:** Bổ sung 3 bộ test mới (`tests/metadataHeuristics.test.ts` & `tests/workerCore.test.ts`, tổng `77/77` pass) và cập nhật `docs/ARCHITECTURE.md`.
+- **Cuộn đầu trang an toàn vị trí đọc (`useLibraryNavigationScroll.ts`, `useLibraryViewState.ts`):** tự đưa `window.scrollTo(0, 0)` khi mở bộ truyện mới hoặc đổi tab chính và khôi phục vị trí lưới khi bấm *"Quay lại Thư viện"* (không chạm trình đọc & đồng bộ vị trí đọc).
+- **Thông báo Discord Có ping / Không ping (`discordRelease.ts`, `UploadBatchShelfBar.tsx`, `UploadDropzone.tsx`, `ShelfDetailHeroActions.tsx`):** thêm `pingRole: boolean` ở API `POST /api/admin/discord/announce-release`, chọn **`Có ping role` / `Không ping (im lặng)`** ở cả hộp *Tải sách* lẫn menu nút *"Thông báo Discord"*.
+- **Role Discord đặc biệt (`1A`) & Đồng bộ khoá Chương với Bộ/Tập (`2A`, `D-048`):** migration `0020_discord_roles_and_chapter_sync.sql`, Worker & Frontend nạp lười đầy đủ (`discordRoles.ts`, `accessEval.ts`, `DiscordRoleSelector.tsx`, `BookAccessTabPanel.tsx`).
+- **Admin Ghim tập sách lên "Thịnh hành tuần này" (`popular_overrides` — Kiểu A, `D-049`):** migration `0021_popular_overrides.sql` (`0 B` R2), `popularOverridesDb.ts`, `weeklyPopular.ts`, `booksDb.ts` (`popularOverrides` chỉ trả cho `owner`), `adminRoutes.ts` (`PUT/DELETE /api/admin/popular-overrides/:bookId`), `popularOverridesApi.ts`, `BookPopularPinPanel.tsx` & `BookInfoModal.tsx`.
+- **Unit test & tài liệu:** Thêm `tests/libraryNavigationScroll.test.ts`, `tests/discordPingAndRoleAccess.test.ts`, `tests/popularOverrides.test.ts`, ghi ADR `D-048` & `D-049` vào `docs/DECISIONS.md` và cập nhật `docs/ARCHITECTURE.md`.
 
 ## Bước tiếp theo
-1. Đẩy nhánh `fix/author-cjk-and-book-sorting`, mở Pull Request vào `main` và merge khi CI xanh để deploy Frontend lên `https://ofu.lol`.
-2. Sau khi merge PR, chạy `wrangler deploy` trong `workers/r2-storage` để kích hoạt cập nhật `anilistProxy.ts` và `discordReleaseFormat.ts` (`0` migration D1).
+1. Merge PR `feat/scroll-discord-ping-and-role-access` vào `main` trên GitHub để Vercel tự deploy Frontend lên `https://ofu.lol`.
+2. Kiểm tra trực tiếp trên `https://ofu.lol` (D1 `library-db` migration `0020`/`0021` & Cloudflare Worker `arcane-library-api` đã được áp và deploy sẵn).
 
 ## Lỗi / chặn
 - Không có lỗi/chặn. Giữ nguyên các tệp/thư mục untracked sẵn ở gốc repo.

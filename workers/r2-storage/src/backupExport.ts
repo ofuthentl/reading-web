@@ -1,4 +1,5 @@
 import {
+  type BackupGrantRole,
   type BackupGrantUser,
   OWNER_BACKUP_APP_ID,
   OWNER_BACKUP_SCHEMA_VERSION,
@@ -45,6 +46,9 @@ export async function exportOwnerBackup(env: Env): Promise<OwnerBackupPayload> {
     bookGrantsRes,
     chapterAccessRes,
     chapterGrantsRes,
+    shelfRoleGrantsRes,
+    bookRoleGrantsRes,
+    chapterRoleGrantsRes,
   ] = await Promise.all([
     env.DB.prepare('SELECT * FROM reading_progress ORDER BY updated_at DESC').all<ProgressRow>(),
     env.DB.prepare(
@@ -131,9 +135,10 @@ export async function exportOwnerBackup(env: Env): Promise<OwnerBackupPayload> {
       granted_label: string | null;
       created_at: number;
     }>(),
-    env.DB.prepare('SELECT book_id, chapter_key, updated_at FROM chapter_access_rules').all<{
+    env.DB.prepare('SELECT book_id, chapter_key, COALESCE(inherit_parent, 1) AS inherit_parent, updated_at FROM chapter_access_rules').all<{
       book_id: string;
       chapter_key: string;
+      inherit_parent: number;
       updated_at: number;
     }>(),
     env.DB.prepare(
@@ -143,6 +148,21 @@ export async function exportOwnerBackup(env: Env): Promise<OwnerBackupPayload> {
       chapter_key: string;
       discord_user_id: string;
       granted_label: string | null;
+      created_at: number;
+    }>(),
+    env.DB.prepare(
+      'SELECT shelf_key, role_id, role_name, created_at FROM shelf_role_grants ORDER BY created_at ASC',
+    ).all<{ shelf_key: string; role_id: string; role_name: string | null; created_at: number }>(),
+    env.DB.prepare(
+      'SELECT book_id, role_id, role_name, created_at FROM book_role_grants ORDER BY created_at ASC',
+    ).all<{ book_id: string; role_id: string; role_name: string | null; created_at: number }>(),
+    env.DB.prepare(
+      'SELECT book_id, chapter_key, role_id, role_name, created_at FROM chapter_role_grants ORDER BY created_at ASC',
+    ).all<{
+      book_id: string;
+      chapter_key: string;
+      role_id: string;
+      role_name: string | null;
       created_at: number;
     }>(),
   ]);
@@ -187,6 +207,29 @@ export async function exportOwnerBackup(env: Env): Promise<OwnerBackupPayload> {
       createdAt: Number(row.created_at ?? 0),
     });
     chGrantsMap.set(pairKey, arr);
+  }
+
+  const shelfRolesMap = new Map<string, BackupGrantRole[]>();
+  for (const row of shelfRoleGrantsRes.results || []) {
+    const k = toShelfAccessKey(row.shelf_key);
+    const arr = shelfRolesMap.get(k) ?? [];
+    arr.push({ roleId: row.role_id, roleName: row.role_name ?? null, createdAt: Number(row.created_at ?? 0) });
+    shelfRolesMap.set(k, arr);
+  }
+
+  const bookRolesMap = new Map<string, BackupGrantRole[]>();
+  for (const row of bookRoleGrantsRes.results || []) {
+    const arr = bookRolesMap.get(row.book_id) ?? [];
+    arr.push({ roleId: row.role_id, roleName: row.role_name ?? null, createdAt: Number(row.created_at ?? 0) });
+    bookRolesMap.set(row.book_id, arr);
+  }
+
+  const chRolesMap = new Map<string, BackupGrantRole[]>();
+  for (const row of chapterRoleGrantsRes.results || []) {
+    const pairKey = `${row.book_id}\0${toCanonicalChapterKey(row.chapter_key)}`;
+    const arr = chRolesMap.get(pairKey) ?? [];
+    arr.push({ roleId: row.role_id, roleName: row.role_name ?? null, createdAt: Number(row.created_at ?? 0) });
+    chRolesMap.set(pairKey, arr);
   }
 
   return {
@@ -280,6 +323,7 @@ export async function exportOwnerBackup(env: Env): Promise<OwnerBackupPayload> {
             mode: row.access_mode,
             updatedAt: Number(row.updated_at ?? 0),
             grants: row.access_mode === 'restricted' ? (shelfGrantsMap.get(shelfKey) ?? []) : [],
+            roleGrants: row.access_mode === 'restricted' ? (shelfRolesMap.get(shelfKey) ?? []) : [],
           };
         }),
         books: (bookAccessRes.results || []).map((row) => ({
@@ -287,14 +331,18 @@ export async function exportOwnerBackup(env: Env): Promise<OwnerBackupPayload> {
           mode: row.access_mode,
           updatedAt: Number(row.updated_at ?? 0),
           grants: row.access_mode === 'restricted' ? (bookGrantsMap.get(row.book_id) ?? []) : [],
+          roleGrants: row.access_mode === 'restricted' ? (bookRolesMap.get(row.book_id) ?? []) : [],
         })),
         chapters: (chapterAccessRes.results || []).map((row) => {
           const chapterKey = toCanonicalChapterKey(row.chapter_key);
+          const pairKey = `${row.book_id}\0${chapterKey}`;
           return {
             bookId: row.book_id,
             chapterKey,
+            inheritParent: row.inherit_parent !== 0,
             updatedAt: Number(row.updated_at ?? 0),
-            grants: chGrantsMap.get(`${row.book_id}\0${chapterKey}`) ?? [],
+            grants: chGrantsMap.get(pairKey) ?? [],
+            roleGrants: chRolesMap.get(pairKey) ?? [],
           };
         }),
       },

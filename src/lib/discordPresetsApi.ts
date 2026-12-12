@@ -21,6 +21,8 @@ export interface DiscordGuestAccessMatrix {
   isBanned: boolean;
   strikes: number;
   sessionExpiresAt: number | null;
+  discordRoles?: string[];
+  rolesSyncedAt?: number;
   shelves: Array<{
     shelfKey: string;
     shelfName: string;

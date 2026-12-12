@@ -251,6 +251,8 @@ export interface DiscordReleaseAnnounceResult {
   ok: boolean;
   configured: boolean;
   mode: 'bot_channel' | 'webhook' | null;
+  pingEnabled?: boolean;
+  pingedRoles?: number;
   announcedGroups: number;
   announcedBooks: number;
   failedGroups: number;
@@ -260,14 +262,18 @@ export interface DiscordReleaseAnnounceResult {
 
 export async function announceDiscordReleasesApi(
   bookIds: string[],
+  options?: { pingRole?: boolean },
 ): Promise<DiscordReleaseAnnounceResult> {
   assertApiConfigured();
+  const pingRole = options?.pingRole !== false;
   const uniqueIds = Array.from(new Set(bookIds.filter(Boolean)));
   if (uniqueIds.length === 0) {
     return {
       ok: false,
       configured: true,
       mode: null,
+      pingEnabled: pingRole,
+      pingedRoles: 0,
       announcedGroups: 0,
       announcedBooks: 0,
       failedGroups: 0,
@@ -280,6 +286,8 @@ export async function announceDiscordReleasesApi(
       ok: false,
       configured: false,
       mode: null,
+      pingEnabled: pingRole,
+      pingedRoles: 0,
       announcedGroups: 0,
       announcedBooks: 0,
       failedGroups: 0,
@@ -290,7 +298,7 @@ export async function announceDiscordReleasesApi(
   const res = await apiFetch('/api/admin/discord/announce-release', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ bookIds: uniqueIds }),
+    body: JSON.stringify({ bookIds: uniqueIds, pingRole }),
   });
   const data = (await res.json().catch(() => ({}))) as Partial<DiscordReleaseAnnounceResult> & {
     error?: string;
@@ -302,6 +310,8 @@ export async function announceDiscordReleasesApi(
     ok: Boolean(data.ok),
     configured: Boolean(data.configured),
     mode: data.mode === 'bot_channel' || data.mode === 'webhook' ? data.mode : null,
+    pingEnabled: typeof data.pingEnabled === 'boolean' ? data.pingEnabled : pingRole,
+    pingedRoles: Number(data.pingedRoles ?? 0),
     announcedGroups: Number(data.announcedGroups ?? 0),
     announcedBooks: Number(data.announcedBooks ?? 0),
     failedGroups: Number(data.failedGroups ?? 0),

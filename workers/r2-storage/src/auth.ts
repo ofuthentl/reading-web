@@ -1,4 +1,15 @@
 import {
+  computeUserAgentHash,
+  fromBase64Url,
+  sha256Hex,
+  signPayload,
+  timingSafeEqual,
+  toBase64Url,
+} from './authCrypto';
+import { parseDiscordRolesJson } from './discordRoles';
+
+export { computeUserAgentHash, sha256Hex, signPayload, timingSafeEqual };
+import {
   DECAYED_STRIKES_SQL,
   DECAYED_STRIKE_AT_SQL,
   buildStrikeDecayBindParams,
@@ -27,6 +38,8 @@ export interface AuthContext {
   sessionId?: string;
   discordUsername?: string;
   watermarkLabel?: string;
+  discordRoles?: string[];
+  rolesSyncedAt?: number;
 }
 
 export interface LoginSessionResult {
@@ -52,6 +65,8 @@ interface DiscordAccessRow {
   session_expires_at: number | null;
   ua_hash: string | null;
   is_banned: number | null;
+  discord_roles_json: string | null;
+  roles_synced_at: number | null;
 }
 
 export class HttpError extends Error {
@@ -83,16 +98,6 @@ export function requireOwner(auth: AuthContext): void {
   }
 }
 
-function toBase64Url(input: string): string {
-  return btoa(input).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-function fromBase64Url(input: string): string {
-  const normalized = input.replace(/-/g, '+').replace(/_/g, '/');
-  const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=');
-  return atob(padded);
-}
-
 export function resolveSigningSecret(env: AuthEnv): string {
   const authSecret = env.AUTH_SECRET?.trim();
   if (authSecret) return authSecret;
@@ -100,63 +105,6 @@ export function resolveSigningSecret(env: AuthEnv): string {
   if (passcode) return passcode;
   if (isInsecureDevAuthDisabled(env)) return 'insecure-local-dev-secret';
   throw new HttpError('Máy chủ chưa cấu hình ACCESS_PASSCODE.', 503);
-}
-
-let ephemeralCompareKeyPromise: Promise<CryptoKey> | null = null;
-
-function getEphemeralCompareKey(): Promise<CryptoKey> {
-  if (!ephemeralCompareKeyPromise) {
-    const rawKey = new Uint8Array(32);
-    crypto.getRandomValues(rawKey);
-    ephemeralCompareKeyPromise = crypto.subtle.importKey(
-      'raw',
-      rawKey,
-      { name: 'HMAC', hash: 'SHA-256' },
-      false,
-      ['sign'],
-    );
-  }
-  return ephemeralCompareKeyPromise;
-}
-
-/**
- * So sánh hằng thời gian (constant-time) không lộ độ dài chuỗi:
- * băm 2 giá trị bằng HMAC-SHA-256 (32 byte cố định, khoá ngẫu nhiên theo isolate)
- * rồi so sánh trực tiếp bằng `crypto.subtle.timingSafeEqual`.
- */
-export async function timingSafeEqual(a: string, b: string): Promise<boolean> {
-  const encoder = new TextEncoder();
-  const key = await getEphemeralCompareKey();
-  const [macA, macB] = await Promise.all([
-    crypto.subtle.sign('HMAC', key, encoder.encode(a)),
-    crypto.subtle.sign('HMAC', key, encoder.encode(b)),
-  ]);
-  const subtleWithTse = crypto.subtle as SubtleCrypto & {
-    timingSafeEqual?: (x: ArrayBufferView | ArrayBuffer, y: ArrayBufferView | ArrayBuffer) => boolean;
-  };
-  if (typeof subtleWithTse.timingSafeEqual === 'function') {
-    return subtleWithTse.timingSafeEqual(macA, macB);
-  }
-  const viewA = new Uint8Array(macA);
-  const viewB = new Uint8Array(macB);
-  let diff = 0;
-  for (let i = 0; i < viewA.length; i += 1) {
-    diff |= viewA[i] ^ viewB[i];
-  }
-  return diff === 0;
-}
-
-export async function sha256Hex(input: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-}
-
-export async function computeUserAgentHash(userAgent: string): Promise<string> {
-  // Luôn băm kể cả khi User-Agent trống để không bao giờ bỏ qua bước ràng buộc thiết bị (vá M-2)
-  const digest = await sha256Hex(`ua-v1:${userAgent.trim()}`);
-  return digest.slice(0, 24);
 }
 
 export function formatGuestWatermarkLabel(username: string, discordUserId: string): string {
@@ -200,6 +148,8 @@ export async function ensureDiscordAccessTable(db: D1Database): Promise<void> {
          rl_last_strike_at INTEGER NOT NULL DEFAULT 0,
          is_banned INTEGER NOT NULL DEFAULT 0,
          ban_reason TEXT,
+         discord_roles_json TEXT,
+         roles_synced_at INTEGER NOT NULL DEFAULT 0,
          updated_at INTEGER NOT NULL
        )`,
     ),
@@ -231,6 +181,8 @@ export async function ensureDiscordAccessTable(db: D1Database): Promise<void> {
     ['rl_last_strike_at', 'INTEGER NOT NULL DEFAULT 0'],
     ['is_banned', 'INTEGER NOT NULL DEFAULT 0'],
     ['ban_reason', 'TEXT'],
+    ['discord_roles_json', 'TEXT'],
+    ['roles_synced_at', 'INTEGER NOT NULL DEFAULT 0'],
   ];
   for (const [col, colDef] of extraCols) {
     if (cols.has(col)) continue;
@@ -242,19 +194,6 @@ export async function ensureDiscordAccessTable(db: D1Database): Promise<void> {
     }
   }
   upgradedDbs.add(db);
-}
-
-export async function signPayload(payload: string, secret: string): Promise<string> {
-  const encoder = new TextEncoder();
-  const key = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  );
-  const sig = await crypto.subtle.sign('HMAC', key, encoder.encode(payload));
-  return toBase64Url(String.fromCharCode(...new Uint8Array(sig)));
 }
 
 export function resolveOwnerTokenIssuedAt(claims: { iat?: unknown; exp: number }): number {
@@ -502,12 +441,18 @@ export async function verifyAuth(
     await ensureDiscordAccessTable(db);
     let row: Pick<
       DiscordAccessRow,
-      'discord_username' | 'active_session_id' | 'session_expires_at' | 'ua_hash' | 'is_banned'
+      | 'discord_username'
+      | 'active_session_id'
+      | 'session_expires_at'
+      | 'ua_hash'
+      | 'is_banned'
+      | 'discord_roles_json'
+      | 'roles_synced_at'
     > | null;
     try {
       row = await db
         .prepare(
-          'SELECT discord_username, active_session_id, session_expires_at, ua_hash, is_banned FROM discord_access WHERE discord_user_id = ?',
+          'SELECT discord_username, active_session_id, session_expires_at, ua_hash, is_banned, discord_roles_json, roles_synced_at FROM discord_access WHERE discord_user_id = ?',
         )
         .bind(discordUserId)
         .first<
@@ -518,6 +463,8 @@ export async function verifyAuth(
             | 'session_expires_at'
             | 'ua_hash'
             | 'is_banned'
+            | 'discord_roles_json'
+            | 'roles_synced_at'
           >
         >();
     } catch {
@@ -559,6 +506,8 @@ export async function verifyAuth(
       sessionId: decoded.sid,
       discordUsername: row.discord_username,
       watermarkLabel: formatGuestWatermarkLabel(row.discord_username, discordUserId),
+      discordRoles: parseDiscordRolesJson(row.discord_roles_json),
+      rolesSyncedAt: Number(row.roles_synced_at ?? 0),
     };
   }
 

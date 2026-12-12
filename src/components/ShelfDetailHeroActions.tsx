@@ -1,8 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Bell,
+  BellOff,
+  BellRing,
   Bookmark,
   BookOpen,
+  ChevronDown,
   FileText,
   FolderEdit,
   GitBranch,
@@ -27,7 +30,7 @@ export interface ShelfDetailHeroActionsProps {
   onOpenBatchNotes?: () => void;
   onManageAccess?: () => void;
   onManageRelations?: () => void;
-  onAnnounceDiscord?: () => Promise<void> | void;
+  onAnnounceDiscord?: (options: { pingRole: boolean }) => Promise<void> | void;
   onToggleFavorite?: (shelfName: string, nextFavorite: boolean) => void;
   onTogglePlanToRead?: (shelfName: string, nextPlanToRead: boolean) => void;
 }
@@ -49,6 +52,26 @@ export function ShelfDetailHeroActions({
   onTogglePlanToRead,
 }: ShelfDetailHeroActionsProps) {
   const [popKind, setPopKind] = useState<'fav' | 'ptr' | null>(null);
+  const [discordMenuOpen, setDiscordMenuOpen] = useState(false);
+  const discordMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!discordMenuOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (discordMenuRef.current && !discordMenuRef.current.contains(event.target as Node)) {
+        setDiscordMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setDiscordMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [discordMenuOpen]);
   const {
     shelf,
     isFavorite,
@@ -234,25 +257,82 @@ export function ShelfDetailHeroActions({
           )}
           <span>
             {accessSummary?.mode === 'restricted'
-              ? accessSummary.allowedCount > 0
-                ? `Giới hạn (${accessSummary.allowedCount} người)`
-                : 'Giới hạn (Chỉ Admin)'
+              ? (() => {
+                  const roles = accessSummary.allowedRoleCount ?? 0;
+                  const users = accessSummary.allowedCount;
+                  if (roles > 0 && users > 0) return `Role (${roles}) + ${users} người`;
+                  if (roles > 0) return `Role đặc biệt (${roles})`;
+                  if (users > 0) return `Giới hạn (${users} người)`;
+                  return 'Giới hạn (Chỉ Admin)';
+                })()
               : 'Phân quyền'}
           </span>
         </button>
       )}
 
       {onAnnounceDiscord && (
-        <button
-          type="button"
-          disabled={announcingDiscord}
-          onClick={() => void onAnnounceDiscord()}
-          title="Đăng thông báo bộ truyện này lên kênh Discord"
-          className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-sm font-medium text-amber-800 transition-colors hover:bg-amber-500/20 disabled:opacity-55 dark:border-amber-400/35 dark:text-amber-300"
-        >
-          <Bell className="h-4 w-4" />
-          <span>{announcingDiscord ? 'Đang gửi Discord...' : 'Thông báo Discord'}</span>
-        </button>
+        <div ref={discordMenuRef} className="relative">
+          <button
+            type="button"
+            disabled={announcingDiscord}
+            aria-expanded={discordMenuOpen}
+            aria-haspopup="menu"
+            onClick={() => setDiscordMenuOpen((open) => !open)}
+            title="Chọn gửi thông báo có ping role hoặc không ping lên kênh Discord"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-sm font-medium text-amber-800 transition-colors hover:bg-amber-500/20 disabled:opacity-55 dark:border-amber-400/35 dark:text-amber-300"
+          >
+            <Bell className="h-4 w-4" />
+            <span>{announcingDiscord ? 'Đang gửi Discord...' : 'Thông báo Discord'}</span>
+            {!announcingDiscord && (
+              <ChevronDown
+                className={`h-3.5 w-3.5 transition-transform ${discordMenuOpen ? 'rotate-180' : ''}`}
+              />
+            )}
+          </button>
+
+          {discordMenuOpen && !announcingDiscord && (
+            <div
+              role="menu"
+              aria-label="Chọn chế độ ping thông báo Discord"
+              className="absolute left-0 top-full z-30 mt-1.5 w-60 overflow-hidden rounded-xl border border-line-strong bg-surface p-1 shadow-xl"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setDiscordMenuOpen(false);
+                  void onAnnounceDiscord({ pingRole: true });
+                }}
+                className="flex w-full items-start gap-2.5 rounded-lg px-3 py-2 text-left transition-colors hover:bg-subtle"
+              >
+                <BellRing className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                <span className="min-w-0">
+                  <span className="block text-xs font-semibold text-ink">Gửi có ping role</span>
+                  <span className="block text-[11px] text-ink-muted">
+                    Nhắc role nhận thông báo đã cấu hình
+                  </span>
+                </span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setDiscordMenuOpen(false);
+                  void onAnnounceDiscord({ pingRole: false });
+                }}
+                className="flex w-full items-start gap-2.5 rounded-lg px-3 py-2 text-left transition-colors hover:bg-subtle"
+              >
+                <BellOff className="mt-0.5 h-4 w-4 shrink-0 text-ink-muted" />
+                <span className="min-w-0">
+                  <span className="block text-xs font-semibold text-ink">Gửi không ping</span>
+                  <span className="block text-[11px] text-ink-muted">
+                    Đăng thẻ im lặng, không tag role nào
+                  </span>
+                </span>
+              </button>
+            </div>
+          )}
+        </div>
       )}
     </div>
   );

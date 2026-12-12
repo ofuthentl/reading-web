@@ -1,5 +1,6 @@
 import { HttpError, ensureDiscordAccessTable, resolveSigningSecret } from './auth';
 import type { Env } from './booksDb';
+import { parseDiscordRolesJson } from './discordRoles';
 import { matchForensicCandidates } from './forensicWatermark';
 
 export async function listDiscordGuests(db: D1Database) {
@@ -7,7 +8,8 @@ export async function listDiscordGuests(db: D1Database) {
   const rows = await db
     .prepare(
       `SELECT discord_user_id, discord_username, session_expires_at, rl_strikes,
-              COALESCE(is_banned, 0) AS is_banned, ban_reason, updated_at
+              COALESCE(is_banned, 0) AS is_banned, ban_reason,
+              discord_roles_json, COALESCE(roles_synced_at, 0) AS roles_synced_at, updated_at
        FROM discord_access
        ORDER BY updated_at DESC`,
     )
@@ -18,6 +20,8 @@ export async function listDiscordGuests(db: D1Database) {
       rl_strikes: number | null;
       is_banned: number;
       ban_reason: string | null;
+      discord_roles_json: string | null;
+      roles_synced_at: number | null;
       updated_at: number;
     }>();
 
@@ -29,6 +33,8 @@ export async function listDiscordGuests(db: D1Database) {
       strikes: r.rl_strikes ?? 0,
       isBanned: r.is_banned === 1,
       banReason: r.ban_reason ?? null,
+      discordRoles: parseDiscordRolesJson(r.discord_roles_json),
+      rolesSyncedAt: Number(r.roles_synced_at ?? 0),
       updatedAt: r.updated_at,
     })),
   };

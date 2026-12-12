@@ -1,6 +1,9 @@
 import { type AuthContext, HttpError, ensureDiscordAccessTable } from './auth';
 import {
+  type BookAccessMode,
+  computeGuestLockedChapterKeys,
   ensureBookChapterAccessTables,
+  resolveParentExplicitGrant,
   toCanonicalChapterKey,
 } from './bookChapterAccessDb';
 import { ensureShelfAccessTables, toShelfAccessKey } from './shelfAccessDb';
@@ -70,16 +73,9 @@ export async function loadGuestBookAccessAndPackBatch(
     ensureBookChapterAccessTables(db),
   ]);
 
-  const [
-    bookRes,
-    bookRuleRes,
-    bookGrantRes,
-    shelfRulesRes,
-    shelfGrantsRes,
-    chapterRulesRes,
-    chapterGrantsRes,
-    packRes,
-  ] = await db.batch([
+  const guestRoles = auth.discordRoles ?? [];
+  const rolePlaceholders = guestRoles.map(() => '?').join(', ');
+  const batchStmts: D1PreparedStatement[] = [
     db.prepare('SELECT shelf, file_key FROM books WHERE id = ?').bind(bookId),
     db.prepare('SELECT access_mode FROM book_access_rules WHERE book_id = ?').bind(bookId),
     db
@@ -91,7 +87,7 @@ export async function loadGuestBookAccessAndPackBatch(
       .bind(auth.userId),
     db
       .prepare(
-        "SELECT chapter_key FROM chapter_access_rules WHERE book_id = ? AND access_mode = 'restricted'",
+        "SELECT chapter_key, COALESCE(inherit_parent, 1) AS inherit_parent FROM chapter_access_rules WHERE book_id = ? AND access_mode = 'restricted'",
       )
       .bind(bookId),
     db
@@ -102,7 +98,40 @@ export async function loadGuestBookAccessAndPackBatch(
     db
       .prepare('SELECT pack_key, manifest_json FROM book_guest_packs WHERE book_id = ?')
       .bind(bookId),
-  ]);
+  ];
+
+  if (guestRoles.length > 0) {
+    batchStmts.push(
+      db
+        .prepare(
+          `SELECT 1 AS ok FROM book_role_grants WHERE book_id = ? AND role_id IN (${rolePlaceholders}) LIMIT 1`,
+        )
+        .bind(bookId, ...guestRoles),
+      db
+        .prepare(`SELECT DISTINCT shelf_key FROM shelf_role_grants WHERE role_id IN (${rolePlaceholders})`)
+        .bind(...guestRoles),
+      db
+        .prepare(
+          `SELECT DISTINCT chapter_key FROM chapter_role_grants WHERE book_id = ? AND role_id IN (${rolePlaceholders})`,
+        )
+        .bind(bookId, ...guestRoles),
+    );
+  }
+
+  const batchResults = await db.batch(batchStmts);
+  const [
+    bookRes,
+    bookRuleRes,
+    bookGrantRes,
+    shelfRulesRes,
+    shelfGrantsRes,
+    chapterRulesRes,
+    chapterGrantsRes,
+    packRes,
+    bookRoleRes,
+    shelfRolesRes,
+    chapterRolesRes,
+  ] = batchResults;
 
   const bookRow = (bookRes.results?.[0] as { shelf: string; file_key: string } | undefined) ?? null;
   if (!bookRow) {
@@ -111,31 +140,38 @@ export async function loadGuestBookAccessAndPackBatch(
   const bookRule =
     (bookRuleRes.results?.[0] as { access_mode: 'public' | 'restricted' } | undefined) ?? null;
   const bookGrant = (bookGrantRes.results?.[0] as { ok: number } | undefined) ?? null;
+  const bookRoleGrant = (bookRoleRes?.results?.[0] as { ok: number } | undefined) ?? null;
+  const hasBookDirectGrant = Boolean(bookGrant || bookRoleGrant);
+
+  const shelfKey = toShelfAccessKey(bookRow.shelf);
+  const restrictedShelves = new Set<string>();
+  for (const row of (shelfRulesRes.results || []) as Array<{ shelf_key: string }>) {
+    if (row.shelf_key) restrictedShelves.add(toShelfAccessKey(row.shelf_key));
+  }
+  const isShelfRestricted = restrictedShelves.has(shelfKey);
+
+  const allowedShelves = new Set<string>();
+  for (const row of [
+    ...((shelfGrantsRes.results || []) as Array<{ shelf_key: string }>),
+    ...((shelfRolesRes?.results || []) as Array<{ shelf_key: string }>),
+  ]) {
+    if (row.shelf_key) allowedShelves.add(toShelfAccessKey(row.shelf_key));
+  }
+  const hasShelfDirectGrant = isShelfRestricted && allowedShelves.has(shelfKey);
 
   if (bookRule?.access_mode === 'restricted') {
-    if (!bookGrant) {
+    if (!hasBookDirectGrant) {
       throw new HttpError(
-        '🔒 Tập sách này chỉ mở quyền đọc cho thành viên Discord được chỉ định.',
+        '🔒 Tập sách này chỉ mở quyền đọc cho thành viên hoặc role Discord được chỉ định.',
         403,
       );
     }
   } else if (bookRule?.access_mode !== 'public') {
-    const shelfKey = toShelfAccessKey(bookRow.shelf);
-    const restrictedShelves = new Set<string>();
-    for (const row of (shelfRulesRes.results || []) as Array<{ shelf_key: string }>) {
-      if (row.shelf_key) restrictedShelves.add(toShelfAccessKey(row.shelf_key));
-    }
-    if (restrictedShelves.has(shelfKey)) {
-      const allowedShelves = new Set<string>();
-      for (const row of (shelfGrantsRes.results || []) as Array<{ shelf_key: string }>) {
-        if (row.shelf_key) allowedShelves.add(toShelfAccessKey(row.shelf_key));
-      }
-      if (!allowedShelves.has(shelfKey)) {
-        throw new HttpError(
-          '🔒 Bộ truyện này chỉ mở quyền đọc cho thành viên Discord được chỉ định.',
-          403,
-        );
-      }
+    if (isShelfRestricted && !hasShelfDirectGrant) {
+      throw new HttpError(
+        '🔒 Bộ truyện này chỉ mở quyền đọc cho thành viên hoặc role Discord được chỉ định.',
+        403,
+      );
     }
   }
 
@@ -148,17 +184,38 @@ export async function loadGuestBookAccessAndPackBatch(
     );
   }
 
-  const lockedChapterKeys = new Set<string>();
-  for (const row of (chapterRulesRes.results || []) as Array<{ chapter_key: string }>) {
+  const chapterRules = (
+    (chapterRulesRes.results || []) as Array<{ chapter_key: string; inherit_parent?: number }>
+  ).map((row) => ({
+    chapterKey: toCanonicalChapterKey(row.chapter_key),
+    inheritParent: row.inherit_parent !== 0,
+  }));
+
+  const chapterUserGrantedKeys = new Set<string>();
+  for (const row of (chapterGrantsRes.results || []) as Array<{ chapter_key: string }>) {
     const key = toCanonicalChapterKey(row.chapter_key);
-    if (key) lockedChapterKeys.add(key);
+    if (key) chapterUserGrantedKeys.add(key);
   }
-  if (lockedChapterKeys.size > 0) {
-    for (const row of (chapterGrantsRes.results || []) as Array<{ chapter_key: string }>) {
-      const key = toCanonicalChapterKey(row.chapter_key);
-      if (key) lockedChapterKeys.delete(key);
-    }
+  const chapterRoleGrantedKeys = new Set<string>();
+  for (const row of (chapterRolesRes?.results || []) as Array<{ chapter_key: string }>) {
+    const key = toCanonicalChapterKey(row.chapter_key);
+    if (key) chapterRoleGrantedKeys.add(key);
   }
+
+  const bookAccessMode: BookAccessMode = bookRule?.access_mode ?? 'inherit';
+  const hasParentExplicitGrant = resolveParentExplicitGrant({
+    bookAccessMode,
+    hasBookDirectGrant,
+    isShelfRestricted,
+    hasShelfDirectGrant,
+  });
+
+  const lockedChapterKeys = computeGuestLockedChapterKeys({
+    chapterRules,
+    chapterUserGrantedKeys,
+    chapterRoleGrantedKeys,
+    hasParentExplicitGrant,
+  });
 
   return {
     fileKey: bookRow.file_key ?? null,

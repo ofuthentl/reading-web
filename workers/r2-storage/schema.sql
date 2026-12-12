@@ -52,6 +52,8 @@ CREATE TABLE IF NOT EXISTS discord_access (
   rl_last_strike_at INTEGER NOT NULL DEFAULT 0,
   is_banned INTEGER NOT NULL DEFAULT 0,
   ban_reason TEXT,
+  discord_roles_json TEXT,
+  roles_synced_at INTEGER NOT NULL DEFAULT 0,
   updated_at INTEGER NOT NULL
 );
 
@@ -106,6 +108,14 @@ CREATE TABLE IF NOT EXISTS shelf_guest_grants (
   granted_label TEXT,
   created_at INTEGER NOT NULL,
   PRIMARY KEY (shelf_key, discord_user_id)
+);
+
+CREATE TABLE IF NOT EXISTS shelf_role_grants (
+  shelf_key TEXT NOT NULL,
+  role_id TEXT NOT NULL,
+  role_name TEXT,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (shelf_key, role_id)
 );
 
 CREATE TABLE IF NOT EXISTS login_rate_limits (
@@ -224,10 +234,19 @@ CREATE TABLE IF NOT EXISTS book_guest_grants (
   PRIMARY KEY (book_id, discord_user_id)
 );
 
+CREATE TABLE IF NOT EXISTS book_role_grants (
+  book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  role_id TEXT NOT NULL,
+  role_name TEXT,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (book_id, role_id)
+);
+
 CREATE TABLE IF NOT EXISTS chapter_access_rules (
   book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
   chapter_key TEXT NOT NULL,
   access_mode TEXT NOT NULL DEFAULT 'restricted' CHECK (access_mode = 'restricted'),
+  inherit_parent INTEGER NOT NULL DEFAULT 1,
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (book_id, chapter_key)
 );
@@ -239,6 +258,15 @@ CREATE TABLE IF NOT EXISTS chapter_guest_grants (
   granted_label TEXT,
   created_at INTEGER NOT NULL,
   PRIMARY KEY (book_id, chapter_key, discord_user_id)
+);
+
+CREATE TABLE IF NOT EXISTS chapter_role_grants (
+  book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  chapter_key TEXT NOT NULL,
+  role_id TEXT NOT NULL,
+  role_name TEXT,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (book_id, chapter_key, role_id)
 );
 
 CREATE TABLE IF NOT EXISTS library_comments (
@@ -285,6 +313,14 @@ CREATE TABLE IF NOT EXISTS discord_access_preset_members (
   PRIMARY KEY (preset_id, discord_user_id)
 );
 
+CREATE TABLE IF NOT EXISTS popular_overrides (
+  book_id TEXT PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
+  sort_order INTEGER NOT NULL DEFAULT 1,
+  expires_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_books_shelf ON books(shelf);
 CREATE INDEX IF NOT EXISTS idx_books_created_at ON books(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_progress_updated_at ON reading_progress(updated_at DESC);
@@ -295,6 +331,7 @@ CREATE INDEX IF NOT EXISTS idx_guest_progress_book_id ON guest_reading_progress(
 CREATE INDEX IF NOT EXISTS idx_bookmarks_user_book ON book_bookmarks(user_scope, book_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_bookmarks_book_id ON book_bookmarks(book_id);
 CREATE INDEX IF NOT EXISTS idx_shelf_grants_user ON shelf_guest_grants(discord_user_id);
+CREATE INDEX IF NOT EXISTS idx_shelf_role_grants_role ON shelf_role_grants(role_id);
 CREATE INDEX IF NOT EXISTS idx_usage_daily_readers_scope_day ON usage_daily_readers(reader_scope, day_key);
 CREATE INDEX IF NOT EXISTS idx_highlights_user_book ON book_highlights(user_scope, book_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_highlights_user_created ON book_highlights(user_scope, created_at DESC);
@@ -310,5 +347,8 @@ CREATE INDEX IF NOT EXISTS idx_library_comments_created ON library_comments(crea
 CREATE INDEX IF NOT EXISTS idx_library_ratings_updated ON library_ratings(updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_shelf_relations_target ON shelf_relations(target_shelf_key);
 CREATE INDEX IF NOT EXISTS idx_book_grants_user ON book_guest_grants(discord_user_id);
+CREATE INDEX IF NOT EXISTS idx_book_role_grants_role ON book_role_grants(role_id);
 CREATE INDEX IF NOT EXISTS idx_chapter_grants_user ON chapter_guest_grants(discord_user_id);
+CREATE INDEX IF NOT EXISTS idx_chapter_role_grants_role ON chapter_role_grants(role_id);
 CREATE INDEX IF NOT EXISTS idx_discord_preset_members_user ON discord_access_preset_members(discord_user_id);
+CREATE INDEX IF NOT EXISTS idx_popular_overrides_order ON popular_overrides(sort_order ASC, updated_at DESC);

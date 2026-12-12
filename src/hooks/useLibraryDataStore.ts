@@ -4,6 +4,7 @@ import type {
   Book,
   BookAccessSummary,
   CustomCollection,
+  PopularOverrideInfo,
   ReadingProgress,
   ShelfAccessSummary,
   ShelfRatingSummary,
@@ -70,6 +71,7 @@ export function useLibraryDataStore({
   const [shelfRatings, setShelfRatings] = useState<Record<string, ShelfRatingSummary>>({});
   const [shelfRelations, setShelfRelations] = useState<ShelfRelation[]>([]);
   const [bookAccess, setBookAccess] = useState<Record<string, BookAccessSummary>>({});
+  const [popularOverrides, setPopularOverrides] = useState<Record<string, PopularOverrideInfo>>({});
   const [planToReadShelfKeys, setPlanToReadShelfKeys] = useState<Set<string>>(() => new Set());
   const [planToReadBookIds, setPlanToReadBookIds] = useState<Set<string>>(() => new Set());
   const [collections, setCollections] = useState<CustomCollection[]>([]);
@@ -141,6 +143,7 @@ export function useLibraryDataStore({
       setShelfRatings(state.shelfRatings || {});
       setShelfRelations(state.shelfRelations || []);
       setBookAccess(state.bookAccess || {});
+      setPopularOverrides(state.popularOverrides || {});
       setPlanToReadShelfKeys(
         new Set((state.planToReadShelves || []).map(toShelfPrefKey).filter(Boolean)),
       );
@@ -213,6 +216,7 @@ export function useLibraryDataStore({
     setShelfRatings({});
     setShelfRelations([]);
     setBookAccess({});
+    setPopularOverrides({});
     setPlanToReadShelfKeys(new Set());
     setPlanToReadBookIds(new Set());
     setCollections([]);
@@ -357,6 +361,14 @@ export function useLibraryDataStore({
     [],
   );
 
+  const handlePopularOverridesChanged = useCallback(
+    (nextOverrides: Record<string, PopularOverrideInfo>, nextWeeklyPopular: string[]) => {
+      setPopularOverrides(nextOverrides);
+      setWeeklyPopularIds(nextWeeklyPopular);
+    },
+    [],
+  );
+
   const handleShelfCoverChanged = useCallback((shelfName: string, bookId: string | null) => {
     setShelfPrefs((prev) => patchShelfCover(prev, shelfName, bookId));
   }, []);
@@ -422,6 +434,9 @@ export function useLibraryDataStore({
       return next;
     });
     setWeeklyPopularIds((prev) => prev.filter((id) => !idSet.has(id)));
+    setPopularOverrides((prev) =>
+      Object.fromEntries(Object.entries(prev).filter(([id]) => !idSet.has(id))),
+    );
     setShelfRatings((prevRatings) => pruneOrphanShelfRatings(prevRatings, booksRef.current));
     setShelfRelations((prevRels) => pruneOrphanShelfRelations(prevRels, booksRef.current));
     setBookAccess((prevAccess) => pruneDeletedBookAccess(prevAccess, idSet));
@@ -452,6 +467,7 @@ export function useLibraryDataStore({
     shelfRatings,
     shelfRelations,
     bookAccess,
+    popularOverrides,
     planToReadShelfKeys,
     planToReadBookIds,
     collections,
@@ -472,6 +488,7 @@ export function useLibraryDataStore({
     handleShelfRelationSaved,
     handleShelfRelationDeleted,
     handleBookAccessChanged,
+    handlePopularOverridesChanged,
     handleShelfCoverChanged,
     handleShelfAccessChanged,
     handleShelfTagsChanged,

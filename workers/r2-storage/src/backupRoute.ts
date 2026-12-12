@@ -1,4 +1,5 @@
 import { HttpError } from './auth';
+import { appendBackupAccessRuleStatements } from './backupAccessHelpers';
 import { ensureAllBackupTables, exportOwnerBackup } from './backupExport';
 import {
   MAX_BACKUP_JSON_BYTES,
@@ -116,10 +117,13 @@ export async function importOwnerBackupData(
       db.prepare('DELETE FROM collection_shelves'),
       db.prepare('DELETE FROM custom_collections'),
       db.prepare('DELETE FROM shelf_guest_grants'),
+      db.prepare('DELETE FROM shelf_role_grants'),
       db.prepare('DELETE FROM shelf_access_rules'),
       db.prepare('DELETE FROM book_guest_grants'),
+      db.prepare('DELETE FROM book_role_grants'),
       db.prepare('DELETE FROM book_access_rules'),
       db.prepare('DELETE FROM chapter_guest_grants'),
+      db.prepare('DELETE FROM chapter_role_grants'),
       db.prepare('DELETE FROM chapter_access_rules'),
     );
   }
@@ -339,116 +343,14 @@ export async function importOwnerBackupData(
     (row, params) => params.push(row.collectionId, row.shelfKey, row.sortOrder),
   );
 
-  // Shelf Access Rules (3 params -> 28 rows = 84) + grants (4 params -> 20 rows = 80)
-  const shelfRules = backup.data.accessRules.shelves;
-  if (mode === 'merge' && shelfRules.length > 0) {
-    pushDeleteByInColumn(
-      db,
-      statements,
-      'shelf_guest_grants',
-      'shelf_key',
-      shelfRules.map((r) => r.shelfKey),
-    );
-  }
-  pushMultiRowStatements(
+  // Shelf / Book / Chapter Access Rules + User & Role Grants
+  appendBackupAccessRuleStatements(
     db,
     statements,
-    shelfRules,
-    28,
-    '(?, ?, ?)',
-    (valuesSql) =>
-      `INSERT INTO shelf_access_rules (shelf_key, access_mode, updated_at)
-       VALUES ${valuesSql}
-       ON CONFLICT(shelf_key) DO UPDATE SET
-         access_mode = excluded.access_mode, updated_at = excluded.updated_at`,
-    (rule, params) => params.push(rule.shelfKey, rule.mode, rule.updatedAt),
-  );
-  const flatShelfGrants = shelfRules.flatMap((rule) =>
-    rule.grants.map((g) => ({ shelfKey: rule.shelfKey, ...g })),
-  );
-  pushMultiRowStatements(
-    db,
-    statements,
-    flatShelfGrants,
-    20,
-    '(?, ?, ?, ?)',
-    (valuesSql) =>
-      `INSERT INTO shelf_guest_grants (shelf_key, discord_user_id, granted_label, created_at) VALUES ${valuesSql}`,
-    (g, params) => params.push(g.shelfKey, g.discordUserId, g.label, g.createdAt),
-  );
-
-  // Book Access Rules (3 params -> 28 rows = 84) + grants (4 params -> 20 rows = 80)
-  if (mode === 'merge' && validBookAccess.length > 0) {
-    pushDeleteByInColumn(
-      db,
-      statements,
-      'book_guest_grants',
-      'book_id',
-      validBookAccess.map((r) => r.bookId),
-    );
-  }
-  pushMultiRowStatements(
-    db,
-    statements,
+    mode,
+    backup.data.accessRules.shelves,
     validBookAccess,
-    28,
-    '(?, ?, ?)',
-    (valuesSql) =>
-      `INSERT INTO book_access_rules (book_id, access_mode, updated_at)
-       VALUES ${valuesSql}
-       ON CONFLICT(book_id) DO UPDATE SET
-         access_mode = excluded.access_mode, updated_at = excluded.updated_at`,
-    (rule, params) => params.push(rule.bookId, rule.mode, rule.updatedAt),
-  );
-  const flatBookGrants = validBookAccess.flatMap((rule) =>
-    rule.grants.map((g) => ({ bookId: rule.bookId, ...g })),
-  );
-  pushMultiRowStatements(
-    db,
-    statements,
-    flatBookGrants,
-    20,
-    '(?, ?, ?, ?)',
-    (valuesSql) =>
-      `INSERT INTO book_guest_grants (book_id, discord_user_id, granted_label, created_at) VALUES ${valuesSql}`,
-    (g, params) => params.push(g.bookId, g.discordUserId, g.label, g.createdAt),
-  );
-
-  // Chapter Access Rules (3 params + 'restricted' -> 28 rows = 84) + grants (5 params -> 16 rows = 80)
-  if (mode === 'merge' && validChapterAccess.length > 0) {
-    pushDeleteByPairColumns(
-      db,
-      statements,
-      'chapter_guest_grants',
-      'book_id',
-      'chapter_key',
-      validChapterAccess.map((r) => [r.bookId, r.chapterKey] as const),
-    );
-  }
-  pushMultiRowStatements(
-    db,
-    statements,
     validChapterAccess,
-    28,
-    "(?, ?, 'restricted', ?)",
-    (valuesSql) =>
-      `INSERT INTO chapter_access_rules (book_id, chapter_key, access_mode, updated_at)
-       VALUES ${valuesSql}
-       ON CONFLICT(book_id, chapter_key) DO UPDATE SET updated_at = excluded.updated_at`,
-    (rule, params) => params.push(rule.bookId, rule.chapterKey, rule.updatedAt),
-  );
-  const flatChapterGrants = validChapterAccess.flatMap((rule) =>
-    rule.grants.map((g) => ({ bookId: rule.bookId, chapterKey: rule.chapterKey, ...g })),
-  );
-  pushMultiRowStatements(
-    db,
-    statements,
-    flatChapterGrants,
-    16,
-    '(?, ?, ?, ?, ?)',
-    (valuesSql) =>
-      `INSERT INTO chapter_guest_grants (book_id, chapter_key, discord_user_id, granted_label, created_at) VALUES ${valuesSql}`,
-    (g, params) => params.push(g.bookId, g.chapterKey, g.discordUserId, g.label, g.createdAt),
   );
 
   // QĐ-2 = 2A (D-047, Lỗi #1): chế độ replace PHẢI chạy nguyên tử trong đúng 1 lệnh db.batch()

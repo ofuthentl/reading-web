@@ -96,9 +96,12 @@ export function BookCard({
   const ownerAccessBadge =
     sessionRole === 'owner' && bookAccessSummary
       ? bookAccessSummary.mode === 'restricted'
-        ? bookAccessSummary.lockedChapterCount > 0
-          ? `🔒 Tập + ${bookAccessSummary.lockedChapterCount} ch.`
-          : '🔒 Tập'
+        ? (() => {
+            const prefix = (bookAccessSummary.allowedRoleCount ?? 0) > 0 ? '🛡️ Role' : '🔒 Tập';
+            return bookAccessSummary.lockedChapterCount > 0
+              ? `${prefix} + ${bookAccessSummary.lockedChapterCount} ch.`
+              : prefix;
+          })()
         : bookAccessSummary.lockedChapterCount > 0
           ? `🔒 ${bookAccessSummary.lockedChapterCount} chương`
           : bookAccessSummary.mode === 'public'

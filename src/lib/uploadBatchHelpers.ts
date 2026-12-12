@@ -141,9 +141,11 @@ export async function triggerDiscordReleaseAnnouncement(
   uploadedBookIds: string[],
   onNotify: (message: string, type?: ToastType) => void,
   onApiError: (err: unknown, fallbackMessage: string) => void,
+  options?: { pingRole?: boolean },
 ): Promise<boolean> {
   const uniqueIds = Array.from(new Set(uploadedBookIds.filter(Boolean)));
   if (uniqueIds.length === 0) return false;
+  const pingRole = options?.pingRole !== false;
   try {
     let totalGroups = 0;
     let totalBooks = 0;
@@ -151,7 +153,7 @@ export async function triggerDiscordReleaseAnnouncement(
     let lastMessage = '';
     for (let i = 0; i < uniqueIds.length; i += MAX_DISCORD_IDS_PER_CALL) {
       const chunk = uniqueIds.slice(i, i + MAX_DISCORD_IDS_PER_CALL);
-      const result = await announceDiscordReleasesApi(chunk);
+      const result = await announceDiscordReleasesApi(chunk, { pingRole });
       lastMessage = result.message;
       if (!result.configured) {
         onNotify(result.message, 'warning');
@@ -164,7 +166,7 @@ export async function triggerDiscordReleaseAnnouncement(
     if (totalGroups > 0 && totalFailed === 0) {
       onNotify(
         uniqueIds.length > MAX_DISCORD_IDS_PER_CALL
-          ? `Đã gửi thông báo Discord cho ${totalBooks} tập (${totalGroups} bộ).`
+          ? `Đã gửi thông báo Discord ${pingRole ? '(có ping role)' : 'im lặng (không ping)'} cho ${totalBooks} tập (${totalGroups} bộ).`
           : lastMessage,
         'success',
       );

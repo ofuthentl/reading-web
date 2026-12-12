@@ -17,11 +17,13 @@ import {
   updateDiscordAccessPreset,
 } from './discordPresetsDb';
 import { announceDiscordReleases } from './discordRelease';
+import { fetchGuildRolesForAdmin, syncAdminSingleGuestRoles } from './discordRoles';
 import {
   listDiscordGuests,
   runAdminForensicCheck,
   setDiscordGuestBan,
 } from './guestPack';
+import { deleteAdminPopularOverride, putAdminPopularOverride } from './popularOverridesDb';
 import { revokeOwnerSessionsBefore } from './securityStateDb';
 import {
   getAdminShelfAccessOverview,
@@ -77,6 +79,26 @@ export async function tryHandleAdminRoutes(
   if (normalizedPath === '/api/admin/discord-guests' && request.method === 'GET') {
     const list = await listDiscordGuests(env.DB);
     return jsonResponse(list, 200, origin);
+  }
+
+  if (normalizedPath === '/api/admin/discord-roles' && request.method === 'GET') {
+    const refresh = url.searchParams.get('refresh') === '1';
+    const data = await fetchGuildRolesForAdmin(env, refresh);
+    return jsonResponse(data, 200, origin, {
+      'Cache-Control': 'no-store, private',
+      'X-Robots-Tag': 'noindex, nofollow',
+    });
+  }
+
+  const adminSyncRolesMatch = normalizedPath.match(
+    /^\/api\/admin\/discord-guests\/([^/]+)\/sync-roles$/,
+  );
+  if (adminSyncRolesMatch && request.method === 'POST') {
+    const res = await syncAdminSingleGuestRoles(env, adminSyncRolesMatch[1]);
+    return jsonResponse(res, 200, origin, {
+      'Cache-Control': 'no-store, private',
+      'X-Robots-Tag': 'noindex, nofollow',
+    });
   }
 
   const adminBanMatch = normalizedPath.match(/^\/api\/admin\/discord-guests\/([^/]+)\/ban$/);
@@ -166,6 +188,25 @@ export async function tryHandleAdminRoutes(
     const body = await request.json().catch(() => null);
     const updated = await putAdminBookAccessConfig(env.DB, adminBookAccessMatch[1], body);
     return jsonResponse(updated, 200, origin);
+  }
+
+  const adminPopularOverrideMatch = normalizedPath.match(
+    /^\/api\/admin\/popular-overrides\/([^/]+)$/,
+  );
+  if (adminPopularOverrideMatch && request.method === 'PUT') {
+    const body = await request.json().catch(() => null);
+    const updated = await putAdminPopularOverride(env.DB, adminPopularOverrideMatch[1], body);
+    return jsonResponse(updated, 200, origin, {
+      'Cache-Control': 'no-store, private',
+      'X-Robots-Tag': 'noindex, nofollow',
+    });
+  }
+  if (adminPopularOverrideMatch && request.method === 'DELETE') {
+    const deleted = await deleteAdminPopularOverride(env.DB, adminPopularOverrideMatch[1]);
+    return jsonResponse(deleted, 200, origin, {
+      'Cache-Control': 'no-store, private',
+      'X-Robots-Tag': 'noindex, nofollow',
+    });
   }
 
   if (normalizedPath === '/api/admin/anilist/search' && request.method === 'POST') {

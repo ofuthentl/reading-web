@@ -55,7 +55,7 @@ interface ShelfDetailViewProps {
   onOpenBatchNotes?: () => void;
   onManageAccess?: () => void;
   onManageRelations?: () => void;
-  onAnnounceDiscord?: () => Promise<void> | void;
+  onAnnounceDiscord?: (options: { pingRole: boolean }) => Promise<void> | void;
   announcingDiscord?: boolean;
   onShelfRatingUpdated?: (shelfKey: string, average: number | null, count: number) => void;
   onToggleFavorite?: (shelfName: string, nextFavorite: boolean) => void;

@@ -12,20 +12,32 @@ interface PopularityAggregateRow {
 
 /**
  * Xếp hạng trực tiếp các Tập sách (Book) thịnh hành nhất trong 7 ngày qua (D-029 PA-1A).
- * Tổng hợp ẩn danh hoạt động đọc của cả Owner + Guest trên D1; nếu chưa đủ `limit` tập
- * có lượt đọc trong 7 ngày thì tự bù mượt bằng tập đọc trong 30 ngày -> tập mới tải lên.
+ * Các tập được Admin ghim còn hiệu lực (`popular_overrides`) luôn đứng đầu (01, 02...);
+ * các vị trí còn lại tự động tổng hợp ẩn danh hoạt động đọc của Owner + Guest trên D1
+ * (7 ngày -> 30 ngày -> tập mới tải lên) đến đủ `limit` mà không trùng lặp.
  */
 export async function computeWeeklyPopularBookIds(
   db: D1Database,
   booksOrderedByCreatedDesc: ReadonlyArray<{ id: string }>,
   limit = 10,
+  now = Date.now(),
 ): Promise<string[]> {
   if (booksOrderedByCreatedDesc.length === 0) return [];
 
   const validIds = new Set(booksOrderedByCreatedDesc.map((b) => b.id));
-  const now = Date.now();
   const since7d = now - SEVEN_DAYS_MS;
   const since30d = now - THIRTY_DAYS_MS;
+
+  const pinnedRes = await db
+    .prepare(
+      `SELECT book_id
+       FROM popular_overrides
+       WHERE expires_at IS NULL OR expires_at > ?
+       ORDER BY sort_order ASC, updated_at DESC`,
+    )
+    .bind(now)
+    .all<{ book_id: string }>()
+    .catch(() => ({ results: [] as Array<{ book_id: string }> }));
 
   let rows: PopularityAggregateRow[] = [];
   try {
@@ -100,8 +112,16 @@ export async function computeWeeklyPopularBookIds(
   const result: string[] = [];
   const seen = new Set<string>();
 
+  for (const row of pinnedRes.results || []) {
+    if (result.length >= limit) break;
+    if (!validIds.has(row.book_id) || seen.has(row.book_id)) continue;
+    seen.add(row.book_id);
+    result.push(row.book_id);
+  }
+
   for (const item of tier7d) {
     if (result.length >= limit) break;
+    if (seen.has(item.id)) continue;
     seen.add(item.id);
     result.push(item.id);
   }

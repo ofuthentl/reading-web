@@ -1,10 +1,12 @@
 import { type AuthContext, HttpError } from './auth';
 import {
+  type BookAccessMode,
   assertGuestChapterAccess,
   ensureBookChapterAccessTables,
   loadBookAccessSnapshot,
   loadGuestLockedChapterKeysForBook,
   resolveGuestBookLocked,
+  resolveParentExplicitGrant,
   toCanonicalChapterKey,
 } from './bookChapterAccessDb';
 import { type Env, isValidId } from './booksDb';
@@ -204,34 +206,61 @@ export async function listHighlights(
   let list = rows.results || [];
   if (auth.role === 'guest' && list.length > 0) {
     await ensureBookChapterAccessTables(env.DB);
-    const [shelfAccess, bookAccess, chRulesRes, chGrantsRes] = await Promise.all([
+    const guestRoles = auth.discordRoles ?? [];
+    const [shelfAccess, bookAccess, chRulesRes, chGrantsRes, chRoleGrantsRes] = await Promise.all([
       loadShelfAccessSnapshot(env.DB, auth),
       loadBookAccessSnapshot(env.DB, auth),
-      env.DB.prepare('SELECT book_id, chapter_key FROM chapter_access_rules').all<{
-        book_id: string;
-        chapter_key: string;
-      }>(),
+      env.DB
+        .prepare('SELECT book_id, chapter_key, COALESCE(inherit_parent, 1) AS inherit_parent FROM chapter_access_rules')
+        .all<{ book_id: string; chapter_key: string; inherit_parent: number }>(),
       env.DB.prepare('SELECT book_id, chapter_key FROM chapter_guest_grants WHERE discord_user_id = ?')
         .bind(auth.userId)
         .all<{ book_id: string; chapter_key: string }>(),
+      guestRoles.length > 0
+        ? env.DB
+            .prepare(
+              `SELECT DISTINCT book_id, chapter_key FROM chapter_role_grants WHERE role_id IN (${guestRoles.map(() => '?').join(', ')})`,
+            )
+            .bind(...guestRoles)
+            .all<{ book_id: string; chapter_key: string }>()
+        : Promise.resolve({ results: [] as Array<{ book_id: string; chapter_key: string }> }),
     ]);
 
-    const lockedChPairs = new Set<string>();
+    const chRuleInheritByPair = new Map<string, boolean>();
     for (const r of chRulesRes.results || []) {
       const k = toCanonicalChapterKey(r.chapter_key);
-      if (r.book_id && k) lockedChPairs.add(`${r.book_id}\0${k}`);
+      if (r.book_id && k) chRuleInheritByPair.set(`${r.book_id}\0${k}`, r.inherit_parent !== 0);
     }
-    for (const g of chGrantsRes.results || []) {
+    const chGrantedPairs = new Set<string>();
+    for (const g of [...(chGrantsRes.results || []), ...(chRoleGrantsRes.results || [])]) {
       const k = toCanonicalChapterKey(g.chapter_key);
-      if (g.book_id && k) lockedChPairs.delete(`${g.book_id}\0${k}`);
+      if (g.book_id && k) chGrantedPairs.add(`${g.book_id}\0${k}`);
     }
 
     list = list.filter((row) => {
       const shelfKey = toShelfAccessKey(row.book_shelf);
       if (resolveGuestBookLocked(row.book_id, shelfKey, shelfAccess, bookAccess)) return false;
       const chKey = toCanonicalChapterKey(row.chapter_id);
-      if (chKey && lockedChPairs.has(`${row.book_id}\0${chKey}`)) return false;
-      return true;
+      if (!chKey) return true;
+      const pair = `${row.book_id}\0${chKey}`;
+      const inheritParent = chRuleInheritByPair.get(pair);
+      if (inheritParent === undefined) return true;
+      if (chGrantedPairs.has(pair)) return true;
+      if (inheritParent) {
+        const bookAccessMode: BookAccessMode = bookAccess.publicOverrideBookIds.has(row.book_id)
+          ? 'public'
+          : bookAccess.restrictedBookIds.has(row.book_id)
+            ? 'restricted'
+            : 'inherit';
+        const hasParentExplicitGrant = resolveParentExplicitGrant({
+          bookAccessMode,
+          hasBookDirectGrant: bookAccess.allowedRestrictedBookIds.has(row.book_id),
+          isShelfRestricted: shelfAccess.restrictedKeys.has(shelfKey),
+          hasShelfDirectGrant: shelfAccess.allowedRestrictedKeys.has(shelfKey),
+        });
+        if (hasParentExplicitGrant) return true;
+      }
+      return false;
     });
   }
 

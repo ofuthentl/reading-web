@@ -298,9 +298,13 @@ export function ShelfCoverCard({
           <span className="pointer-events-none absolute bottom-2 left-2 inline-flex items-center gap-1 rounded-md border border-rose-300/35 bg-[#140b0e]/90 px-2 py-0.5 text-[10.5px] font-medium tracking-tight text-rose-100">
             <Lock className="h-2.5 w-2.5 shrink-0" />
             <span>
-              {accessSummary.allowedCount > 0
-                ? `${accessSummary.allowedCount} người`
-                : 'Chỉ Admin'}
+              {(accessSummary.allowedRoleCount ?? 0) > 0 && accessSummary.allowedCount > 0
+                ? `${accessSummary.allowedRoleCount} role · ${accessSummary.allowedCount} người`
+                : (accessSummary.allowedRoleCount ?? 0) > 0
+                  ? `${accessSummary.allowedRoleCount} role`
+                  : accessSummary.allowedCount > 0
+                    ? `${accessSummary.allowedCount} người`
+                    : 'Chỉ Admin'}
             </span>
           </span>
         )}

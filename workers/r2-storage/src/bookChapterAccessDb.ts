@@ -1,4 +1,12 @@
+import {
+  type BookAccessMode,
+  computeGuestLockedChapterKeys,
+  resolveGuestBookLocked,
+  resolveParentExplicitGrant,
+  toCanonicalChapterKey,
+} from './accessEval';
 import { type AuthContext, HttpError } from './auth';
+import { type AccessGrantRole } from './discordRoles';
 import {
   type ShelfAccessGrantUser,
   ensureShelfAccessTables,
@@ -6,11 +14,18 @@ import {
   toShelfAccessKey,
 } from './shelfAccessDb';
 
-export type BookAccessMode = 'inherit' | 'public' | 'restricted';
+export {
+  type BookAccessMode,
+  computeGuestLockedChapterKeys,
+  resolveGuestBookLocked,
+  resolveParentExplicitGrant,
+  toCanonicalChapterKey,
+};
 
 export interface OwnerBookAccessSummary {
   mode: BookAccessMode;
   allowedCount: number;
+  allowedRoleCount?: number;
   lockedChapterCount: number;
 }
 
@@ -27,7 +42,9 @@ export interface AdminBookChapterAccessItem {
   chapterNumber: number;
   partCount: number;
   locked: boolean;
+  inheritParent: boolean;
   allowedUsers: ShelfAccessGrantUser[];
+  allowedRoles: AccessGrantRole[];
 }
 
 export interface AdminBookAccessDetail {
@@ -36,19 +53,18 @@ export interface AdminBookAccessDetail {
   shelfName: string;
   shelfKey: string;
   shelfRestricted: boolean;
+  shelfAllowedCount: number;
+  shelfAllowedRoleCount: number;
   hasGuestPack: boolean;
   bookRule: {
     mode: BookAccessMode;
     allowedUsers: ShelfAccessGrantUser[];
+    allowedRoles: AccessGrantRole[];
   };
   chapters: AdminBookChapterAccessItem[];
 }
 
 const ensuredBookAccessDbs = new WeakSet<D1Database>();
-
-export function toCanonicalChapterKey(chapterId: string | null | undefined): string {
-  return (chapterId || '').normalize('NFC').trim().replace(/-p\d+$/i, '');
-}
 
 export async function ensureBookChapterAccessTables(db: D1Database): Promise<void> {
   if (ensuredBookAccessDbs.has(db)) return;
@@ -74,10 +90,24 @@ export async function ensureBookChapterAccessTables(db: D1Database): Promise<voi
        ON book_guest_grants(discord_user_id)`,
     ),
     db.prepare(
+      `CREATE TABLE IF NOT EXISTS book_role_grants (
+         book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+         role_id TEXT NOT NULL,
+         role_name TEXT,
+         created_at INTEGER NOT NULL,
+         PRIMARY KEY (book_id, role_id)
+       )`,
+    ),
+    db.prepare(
+      `CREATE INDEX IF NOT EXISTS idx_book_role_grants_role
+       ON book_role_grants(role_id)`,
+    ),
+    db.prepare(
       `CREATE TABLE IF NOT EXISTS chapter_access_rules (
          book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
          chapter_key TEXT NOT NULL,
          access_mode TEXT NOT NULL DEFAULT 'restricted' CHECK (access_mode = 'restricted'),
+         inherit_parent INTEGER NOT NULL DEFAULT 1,
          updated_at INTEGER NOT NULL,
          PRIMARY KEY (book_id, chapter_key)
        )`,
@@ -96,7 +126,34 @@ export async function ensureBookChapterAccessTables(db: D1Database): Promise<voi
       `CREATE INDEX IF NOT EXISTS idx_chapter_grants_user
        ON chapter_guest_grants(discord_user_id)`,
     ),
+    db.prepare(
+      `CREATE TABLE IF NOT EXISTS chapter_role_grants (
+         book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+         chapter_key TEXT NOT NULL,
+         role_id TEXT NOT NULL,
+         role_name TEXT,
+         created_at INTEGER NOT NULL,
+         PRIMARY KEY (book_id, chapter_key, role_id)
+       )`,
+    ),
+    db.prepare(
+      `CREATE INDEX IF NOT EXISTS idx_chapter_role_grants_role
+       ON chapter_role_grants(role_id)`,
+    ),
   ]);
+
+  const chInfo = await db.prepare('PRAGMA table_info(chapter_access_rules)').all<{ name: string }>();
+  const chCols = new Set((chInfo.results || []).map((c) => c.name));
+  if (!chCols.has('inherit_parent')) {
+    try {
+      await db
+        .prepare('ALTER TABLE chapter_access_rules ADD COLUMN inherit_parent INTEGER NOT NULL DEFAULT 1')
+        .run();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.toLowerCase().includes('duplicate column')) throw err;
+    }
+  }
   ensuredBookAccessDbs.add(db);
 }
 
@@ -121,10 +178,15 @@ export async function loadBookAccessSnapshot(
   const ownerBookAccess: Record<string, OwnerBookAccessSummary> = {};
 
   if (auth.role === 'owner') {
-    const [grantCountsRes, chapterCountsRes] = await Promise.all([
+    const [grantCountsRes, roleCountsRes, chapterCountsRes] = await Promise.all([
       restrictedBookIds.size > 0
         ? db
             .prepare('SELECT book_id, COUNT(*) AS cnt FROM book_guest_grants GROUP BY book_id')
+            .all<{ book_id: string; cnt: number }>()
+        : Promise.resolve({ results: [] as Array<{ book_id: string; cnt: number }> }),
+      restrictedBookIds.size > 0
+        ? db
+            .prepare('SELECT book_id, COUNT(*) AS cnt FROM book_role_grants GROUP BY book_id')
             .all<{ book_id: string; cnt: number }>()
         : Promise.resolve({ results: [] as Array<{ book_id: string; cnt: number }> }),
       db
@@ -135,6 +197,11 @@ export async function loadBookAccessSnapshot(
     const grantCountMap = new Map<string, number>();
     for (const row of grantCountsRes.results || []) {
       grantCountMap.set(row.book_id, Number(row.cnt ?? 0));
+    }
+
+    const roleCountMap = new Map<string, number>();
+    for (const row of roleCountsRes.results || []) {
+      roleCountMap.set(row.book_id, Number(row.cnt ?? 0));
     }
 
     const chapterCountMap = new Map<string, number>();
@@ -155,18 +222,34 @@ export async function loadBookAccessSnapshot(
         : restrictedBookIds.has(id)
           ? 'restricted'
           : 'inherit';
+      const allowedRoleCount = mode === 'restricted' ? (roleCountMap.get(id) ?? 0) : 0;
       ownerBookAccess[id] = {
         mode,
         allowedCount: mode === 'restricted' ? (grantCountMap.get(id) ?? 0) : 0,
+        ...(allowedRoleCount > 0 ? { allowedRoleCount } : {}),
         lockedChapterCount: chapterCountMap.get(id) ?? 0,
       };
     }
   } else if (restrictedBookIds.size > 0) {
-    const grantsRes = await db
-      .prepare('SELECT book_id FROM book_guest_grants WHERE discord_user_id = ?')
-      .bind(auth.userId)
-      .all<{ book_id: string }>();
-    for (const row of grantsRes.results || []) {
+    const guestRoles = auth.discordRoles ?? [];
+    const roleQuery =
+      guestRoles.length > 0
+        ? db
+            .prepare(
+              `SELECT DISTINCT book_id FROM book_role_grants WHERE role_id IN (${guestRoles.map(() => '?').join(', ')})`,
+            )
+            .bind(...guestRoles)
+            .all<{ book_id: string }>()
+        : Promise.resolve({ results: [] as Array<{ book_id: string }> });
+
+    const [grantsRes, roleGrantsRes] = await Promise.all([
+      db
+        .prepare('SELECT book_id FROM book_guest_grants WHERE discord_user_id = ?')
+        .bind(auth.userId)
+        .all<{ book_id: string }>(),
+      roleQuery,
+    ]);
+    for (const row of [...(grantsRes.results || []), ...(roleGrantsRes.results || [])]) {
       if (restrictedBookIds.has(row.book_id)) {
         allowedRestrictedBookIds.add(row.book_id);
       }
@@ -179,29 +262,6 @@ export async function loadBookAccessSnapshot(
     allowedRestrictedBookIds,
     ownerBookAccess,
   };
-}
-
-export function resolveGuestBookLocked(
-  bookId: string,
-  shelfKey: string,
-  shelfAccess: {
-    restrictedKeys: ReadonlySet<string>;
-    allowedRestrictedKeys: ReadonlySet<string>;
-  },
-  bookAccess: {
-    publicOverrideBookIds: ReadonlySet<string>;
-    restrictedBookIds: ReadonlySet<string>;
-    allowedRestrictedBookIds: ReadonlySet<string>;
-  },
-): boolean {
-  if (bookAccess.publicOverrideBookIds.has(bookId)) return false;
-  if (bookAccess.restrictedBookIds.has(bookId)) {
-    return !bookAccess.allowedRestrictedBookIds.has(bookId);
-  }
-  return (
-    shelfAccess.restrictedKeys.has(shelfKey) &&
-    !shelfAccess.allowedRestrictedKeys.has(shelfKey)
-  );
 }
 
 export function computeGuestLockedShelfKeys(
@@ -265,13 +325,24 @@ export async function assertGuestBookEffectiveAccess(
   if (bookRule?.access_mode === 'public') return;
 
   if (bookRule?.access_mode === 'restricted') {
-    const granted = await db
-      .prepare('SELECT 1 AS ok FROM book_guest_grants WHERE book_id = ? AND discord_user_id = ?')
-      .bind(bookId, auth.userId)
-      .first<{ ok: number }>();
-    if (!granted) {
+    const guestRoles = auth.discordRoles ?? [];
+    const [userGranted, roleGranted] = await Promise.all([
+      db
+        .prepare('SELECT 1 AS ok FROM book_guest_grants WHERE book_id = ? AND discord_user_id = ?')
+        .bind(bookId, auth.userId)
+        .first<{ ok: number }>(),
+      guestRoles.length > 0
+        ? db
+            .prepare(
+              `SELECT 1 AS ok FROM book_role_grants WHERE book_id = ? AND role_id IN (${guestRoles.map(() => '?').join(', ')}) LIMIT 1`,
+            )
+            .bind(bookId, ...guestRoles)
+            .first<{ ok: number }>()
+        : Promise.resolve(null),
+    ]);
+    if (!userGranted && !roleGranted) {
       throw new HttpError(
-        '🔒 Tập sách này chỉ mở quyền đọc cho thành viên Discord được chỉ định.',
+        '🔒 Tập sách này chỉ mở quyền đọc cho thành viên hoặc role Discord được chỉ định.',
         403,
       );
     }
@@ -335,34 +406,98 @@ export async function loadGuestLockedChapterKeysForBook(
   bookId: string,
 ): Promise<Set<string>> {
   if (auth.role === 'owner') return new Set<string>();
-  await ensureBookChapterAccessTables(db);
+  await Promise.all([ensureShelfAccessTables(db), ensureBookChapterAccessTables(db)]);
 
   const rulesRes = await db
     .prepare(
-      "SELECT chapter_key FROM chapter_access_rules WHERE book_id = ? AND access_mode = 'restricted'",
+      "SELECT chapter_key, COALESCE(inherit_parent, 1) AS inherit_parent FROM chapter_access_rules WHERE book_id = ? AND access_mode = 'restricted'",
     )
     .bind(bookId)
-    .all<{ chapter_key: string }>();
+    .all<{ chapter_key: string; inherit_parent: number }>();
 
-  const lockedKeys = new Set<string>();
-  for (const row of rulesRes.results || []) {
-    const key = toCanonicalChapterKey(row.chapter_key);
-    if (key) lockedKeys.add(key);
-  }
-  if (lockedKeys.size === 0) return lockedKeys;
+  const chapterRules = (rulesRes.results || [])
+    .map((row) => ({
+      chapterKey: toCanonicalChapterKey(row.chapter_key),
+      inheritParent: row.inherit_parent !== 0,
+    }))
+    .filter((r) => Boolean(r.chapterKey));
 
-  const grantsRes = await db
-    .prepare(
-      'SELECT chapter_key FROM chapter_guest_grants WHERE book_id = ? AND discord_user_id = ?',
-    )
-    .bind(bookId, auth.userId)
-    .all<{ chapter_key: string }>();
+  if (chapterRules.length === 0) return new Set<string>();
 
+  const guestRoles = auth.discordRoles ?? [];
+  const needParentCheck = chapterRules.some((r) => r.inheritParent);
+
+  const [grantsRes, chRolesRes, bookRow, bookRuleRow, bookGrantRow, bookRoleRow, shelfAccess] =
+    await Promise.all([
+      db
+        .prepare(
+          'SELECT chapter_key FROM chapter_guest_grants WHERE book_id = ? AND discord_user_id = ?',
+        )
+        .bind(bookId, auth.userId)
+        .all<{ chapter_key: string }>(),
+      guestRoles.length > 0
+        ? db
+            .prepare(
+              `SELECT DISTINCT chapter_key FROM chapter_role_grants WHERE book_id = ? AND role_id IN (${guestRoles.map(() => '?').join(', ')})`,
+            )
+            .bind(bookId, ...guestRoles)
+            .all<{ chapter_key: string }>()
+        : Promise.resolve({ results: [] as Array<{ chapter_key: string }> }),
+      needParentCheck
+        ? db.prepare('SELECT shelf FROM books WHERE id = ?').bind(bookId).first<{ shelf: string }>()
+        : Promise.resolve(null),
+      needParentCheck
+        ? db
+            .prepare('SELECT access_mode FROM book_access_rules WHERE book_id = ?')
+            .bind(bookId)
+            .first<{ access_mode: 'public' | 'restricted' }>()
+        : Promise.resolve(null),
+      needParentCheck
+        ? db
+            .prepare('SELECT 1 AS ok FROM book_guest_grants WHERE book_id = ? AND discord_user_id = ?')
+            .bind(bookId, auth.userId)
+            .first<{ ok: number }>()
+        : Promise.resolve(null),
+      needParentCheck && guestRoles.length > 0
+        ? db
+            .prepare(
+              `SELECT 1 AS ok FROM book_role_grants WHERE book_id = ? AND role_id IN (${guestRoles.map(() => '?').join(', ')}) LIMIT 1`,
+            )
+            .bind(bookId, ...guestRoles)
+            .first<{ ok: number }>()
+        : Promise.resolve(null),
+      needParentCheck ? loadShelfAccessSnapshot(db, auth) : Promise.resolve(null),
+    ]);
+
+  const chapterUserGrantedKeys = new Set<string>();
   for (const row of grantsRes.results || []) {
     const key = toCanonicalChapterKey(row.chapter_key);
-    if (key) lockedKeys.delete(key);
+    if (key) chapterUserGrantedKeys.add(key);
   }
-  return lockedKeys;
+  const chapterRoleGrantedKeys = new Set<string>();
+  for (const row of chRolesRes.results || []) {
+    const key = toCanonicalChapterKey(row.chapter_key);
+    if (key) chapterRoleGrantedKeys.add(key);
+  }
+
+  let hasParentExplicitGrant = false;
+  if (needParentCheck && bookRow) {
+    const shelfKey = toShelfAccessKey(bookRow.shelf);
+    const bookAccessMode: BookAccessMode = bookRuleRow?.access_mode ?? 'inherit';
+    hasParentExplicitGrant = resolveParentExplicitGrant({
+      bookAccessMode,
+      hasBookDirectGrant: Boolean(bookGrantRow || bookRoleRow),
+      isShelfRestricted: Boolean(shelfAccess?.restrictedKeys.has(shelfKey)),
+      hasShelfDirectGrant: Boolean(shelfAccess?.allowedRestrictedKeys.has(shelfKey)),
+    });
+  }
+
+  return computeGuestLockedChapterKeys({
+    chapterRules,
+    chapterUserGrantedKeys,
+    chapterRoleGrantedKeys,
+    hasParentExplicitGrant,
+  });
 }
 
 export async function assertGuestChapterAccess(

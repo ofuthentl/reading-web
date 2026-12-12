@@ -273,7 +273,7 @@ export function LibraryCatalogView({
 
   const handleAnnounceOpenedShelf =
     sessionRole === 'owner' && isCloudMode && openedShelfSummary && onNotify && onApiError
-      ? async () => {
+      ? async (options: { pingRole: boolean }) => {
           if (announcingDiscord) return;
           setAnnouncingDiscord(true);
           try {
@@ -282,6 +282,7 @@ export function LibraryCatalogView({
               openedShelfSummary.shelf.books.map((b) => b.id),
               onNotify,
               onApiError,
+              options,
             );
           } finally {
             setAnnouncingDiscord(false);

@@ -59,6 +59,7 @@ export async function cleanupOrphanShelves(
       db.prepare(`DELETE FROM shelf_prefs WHERE shelf_key IN (${placeholders})`).bind(...chunk).run().catch(() => undefined),
       db.prepare(`DELETE FROM shelf_access_rules WHERE shelf_key IN (${placeholders})`).bind(...chunk).run().catch(() => undefined),
       db.prepare(`DELETE FROM shelf_guest_grants WHERE shelf_key IN (${placeholders})`).bind(...chunk).run().catch(() => undefined),
+      db.prepare(`DELETE FROM shelf_role_grants WHERE shelf_key IN (${placeholders})`).bind(...chunk).run().catch(() => undefined),
       db.prepare(`DELETE FROM user_plan_to_read WHERE shelf_key IN (${placeholders})`).bind(...chunk).run().catch(() => undefined),
       db.prepare(`DELETE FROM collection_shelves WHERE shelf_key IN (${placeholders})`).bind(...chunk).run().catch(() => undefined),
       db.prepare(`DELETE FROM shelf_relations WHERE source_shelf_key IN (${placeholders}) OR target_shelf_key IN (${placeholders})`).bind(...chunk, ...chunk).run().catch(() => undefined),

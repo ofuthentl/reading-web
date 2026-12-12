@@ -5,6 +5,7 @@ import {
   sha256Hex,
 } from './auth';
 import type { Env } from './booksDb';
+import { normalizeDiscordRoleIds, serializeDiscordRolesJson } from './discordRoles';
 import { scheduleUsageEvent } from './usageDb';
 
 const DISCORD_INTERACTION_PING = 1;
@@ -35,6 +36,7 @@ interface DiscordInteractionPayload {
   member?: {
     nick?: string | null;
     permissions?: string;
+    roles?: string[];
     user?: DiscordUserPayload;
   };
   user?: DiscordUserPayload;
@@ -178,6 +180,7 @@ async function issueKeyForDiscordMember(
   env: Env,
   discordUserId: string,
   discordUsername: string,
+  memberRoles: readonly string[],
   ctx?: ExecutionContext,
 ): Promise<Response> {
   await ensureDiscordAccessTable(env.DB);
@@ -216,15 +219,18 @@ async function issueKeyForDiscordMember(
   const appUrl = resolvePublicAppUrl(env);
   const entranceUrl = `${appUrl}/entrance`;
 
+  const rolesJson = serializeDiscordRolesJson(memberRoles);
   // Ép chặt kiểm tra `is_banned` và cooldown 15s nguyên tử trong SQL chống bấm đúp song song
   const writeRes = await env.DB.prepare(
-    `INSERT INTO discord_access (discord_user_id, discord_username, key_hash, key_issued_at, key_expires_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?)
+    `INSERT INTO discord_access (discord_user_id, discord_username, key_hash, key_issued_at, key_expires_at, discord_roles_json, roles_synced_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(discord_user_id) DO UPDATE SET
        discord_username = excluded.discord_username,
        key_hash = excluded.key_hash,
        key_issued_at = excluded.key_issued_at,
        key_expires_at = excluded.key_expires_at,
+       discord_roles_json = excluded.discord_roles_json,
+       roles_synced_at = excluded.roles_synced_at,
        updated_at = excluded.updated_at
      WHERE COALESCE(discord_access.is_banned, 0) = 0
        AND (discord_access.key_issued_at IS NULL OR (? - discord_access.key_issued_at) >= ?)`,
@@ -235,6 +241,8 @@ async function issueKeyForDiscordMember(
       keyHash,
       now,
       expiresAt,
+      rolesJson,
+      now,
       now,
       now,
       KEY_ISSUE_COOLDOWN_MS,
@@ -320,6 +328,7 @@ export async function handleDiscordInteraction(
     memberUser?.global_name?.trim() ||
     memberUser?.username?.trim() ||
     'Discord Reader';
+  const memberRoles = normalizeDiscordRoleIds(interaction.member?.roles);
 
   // Slash commands: /setup-bell (Admin only) or /key (member shortcut)
   if (interaction.type === DISCORD_INTERACTION_APPLICATION_COMMAND) {
@@ -371,7 +380,7 @@ export async function handleDiscordInteraction(
     }
 
     if (commandName === 'key') {
-      return issueKeyForDiscordMember(env, userId, displayName, ctx);
+      return issueKeyForDiscordMember(env, userId, displayName, memberRoles, ctx);
     }
 
     return ephemeralMessage('⚠️ Lệnh không được hỗ trợ.');
@@ -382,7 +391,7 @@ export async function handleDiscordInteraction(
     interaction.type === DISCORD_INTERACTION_MESSAGE_COMPONENT &&
     interaction.data?.custom_id === DISCORD_BUTTON_RING_BELL_ID
   ) {
-    return issueKeyForDiscordMember(env, userId, displayName, ctx);
+    return issueKeyForDiscordMember(env, userId, displayName, memberRoles, ctx);
   }
 
   return ephemeralMessage('⚠️ Tương tác không được hỗ trợ.');

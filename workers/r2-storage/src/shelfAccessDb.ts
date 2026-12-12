@@ -3,12 +3,14 @@ import {
   assertGuestBookEffectiveAccess,
   assertGuestShelfEffectiveAccess,
 } from './bookChapterAccessDb';
+import { type AccessGrantRole, sanitizeRoleGrantsList } from './discordRoles';
 
 export type ShelfAccessMode = 'public' | 'restricted';
 
 export interface ShelfAccessSummary {
   mode: 'restricted';
   allowedCount: number;
+  allowedRoleCount?: number;
 }
 
 export interface ShelfAccessGrantUser {
@@ -23,6 +25,7 @@ export interface ShelfAccessRuleDetail {
   mode: 'restricted';
   updatedAt: number;
   allowedUsers: ShelfAccessGrantUser[];
+  allowedRoles: AccessGrantRole[];
 }
 
 const MAX_SHELF_KEY_LEN = 120;
@@ -55,6 +58,19 @@ export async function ensureShelfAccessTables(db: D1Database): Promise<void> {
     db.prepare(
       `CREATE INDEX IF NOT EXISTS idx_shelf_grants_user
        ON shelf_guest_grants(discord_user_id)`,
+    ),
+    db.prepare(
+      `CREATE TABLE IF NOT EXISTS shelf_role_grants (
+         shelf_key TEXT NOT NULL,
+         role_id TEXT NOT NULL,
+         role_name TEXT,
+         created_at INTEGER NOT NULL,
+         PRIMARY KEY (shelf_key, role_id)
+       )`,
+    ),
+    db.prepare(
+      `CREATE INDEX IF NOT EXISTS idx_shelf_role_grants_role
+       ON shelf_role_grants(role_id)`,
     ),
   ]);
   ensuredAccessDbs.add(db);
@@ -98,26 +114,52 @@ export async function loadShelfAccessSnapshot(
   }
 
   if (auth.role === 'owner') {
-    const countsRes = await db
-      .prepare('SELECT shelf_key, COUNT(*) AS cnt FROM shelf_guest_grants GROUP BY shelf_key')
-      .all<{ shelf_key: string; cnt: number }>();
+    const [countsRes, roleCountsRes] = await Promise.all([
+      db
+        .prepare('SELECT shelf_key, COUNT(*) AS cnt FROM shelf_guest_grants GROUP BY shelf_key')
+        .all<{ shelf_key: string; cnt: number }>(),
+      db
+        .prepare('SELECT shelf_key, COUNT(*) AS cnt FROM shelf_role_grants GROUP BY shelf_key')
+        .all<{ shelf_key: string; cnt: number }>(),
+    ]);
     const countMap = new Map<string, number>();
     for (const row of countsRes.results || []) {
       const normKey = toShelfAccessKey(row.shelf_key);
       countMap.set(normKey, (countMap.get(normKey) ?? 0) + Number(row.cnt ?? 0));
     }
+    const roleCountMap = new Map<string, number>();
+    for (const row of roleCountsRes.results || []) {
+      const normKey = toShelfAccessKey(row.shelf_key);
+      roleCountMap.set(normKey, (roleCountMap.get(normKey) ?? 0) + Number(row.cnt ?? 0));
+    }
     for (const key of restrictedKeys) {
+      const allowedRoleCount = roleCountMap.get(key) ?? 0;
       ownerShelfAccess[key] = {
         mode: 'restricted',
         allowedCount: countMap.get(key) ?? 0,
+        ...(allowedRoleCount > 0 ? { allowedRoleCount } : {}),
       };
     }
   } else {
-    const userGrantsRes = await db
-      .prepare('SELECT shelf_key FROM shelf_guest_grants WHERE discord_user_id = ?')
-      .bind(auth.userId)
-      .all<{ shelf_key: string }>();
-    for (const row of userGrantsRes.results || []) {
+    const guestRoles = auth.discordRoles ?? [];
+    const roleQuery =
+      guestRoles.length > 0
+        ? db
+            .prepare(
+              `SELECT DISTINCT shelf_key FROM shelf_role_grants WHERE role_id IN (${guestRoles.map(() => '?').join(', ')})`,
+            )
+            .bind(...guestRoles)
+            .all<{ shelf_key: string }>()
+        : Promise.resolve({ results: [] as Array<{ shelf_key: string }> });
+
+    const [userGrantsRes, roleGrantsRes] = await Promise.all([
+      db
+        .prepare('SELECT shelf_key FROM shelf_guest_grants WHERE discord_user_id = ?')
+        .bind(auth.userId)
+        .all<{ shelf_key: string }>(),
+      roleQuery,
+    ]);
+    for (const row of [...(userGrantsRes.results || []), ...(roleGrantsRes.results || [])]) {
       const normKey = toShelfAccessKey(row.shelf_key);
       if (restrictedKeys.has(normKey)) {
         allowedRestrictedKeys.add(normKey);
@@ -131,26 +173,25 @@ export async function loadShelfAccessSnapshot(
 async function collectMatchingRawAccessKeys(
   db: D1Database,
   normalizedKey: string,
-): Promise<{ ruleKeys: string[]; grantKeys: string[] }> {
-  const [ruleRows, grantRows] = await Promise.all([
+): Promise<{ ruleKeys: string[]; grantKeys: string[]; roleKeys: string[] }> {
+  const [ruleRows, grantRows, roleRows] = await Promise.all([
     db.prepare('SELECT shelf_key FROM shelf_access_rules').all<{ shelf_key: string }>(),
     db.prepare('SELECT DISTINCT shelf_key FROM shelf_guest_grants').all<{ shelf_key: string }>(),
+    db.prepare('SELECT DISTINCT shelf_key FROM shelf_role_grants').all<{ shelf_key: string }>(),
   ]);
-  const ruleKeys = Array.from(
-    new Set(
-      (ruleRows.results || [])
-        .map((r) => r.shelf_key)
-        .filter((k) => typeof k === 'string' && toShelfAccessKey(k) === normalizedKey),
-    ),
-  );
-  const grantKeys = Array.from(
-    new Set(
-      (grantRows.results || [])
-        .map((r) => r.shelf_key)
-        .filter((k) => typeof k === 'string' && toShelfAccessKey(k) === normalizedKey),
-    ),
-  );
-  return { ruleKeys, grantKeys };
+  const filterMatch = (rows: Array<{ shelf_key: string }> | undefined) =>
+    Array.from(
+      new Set(
+        (rows || [])
+          .map((r) => r.shelf_key)
+          .filter((k) => typeof k === 'string' && toShelfAccessKey(k) === normalizedKey),
+      ),
+    );
+  return {
+    ruleKeys: filterMatch(ruleRows.results),
+    grantKeys: filterMatch(grantRows.results),
+    roleKeys: filterMatch(roleRows.results),
+  };
 }
 
 export async function assertGuestShelfAccess(
@@ -175,7 +216,7 @@ export async function getAdminShelfAccessOverview(
   await ensureDiscordAccessTable(db);
   await ensureShelfAccessTables(db);
 
-  const [rulesRes, grantsRes] = await Promise.all([
+  const [rulesRes, grantsRes, roleGrantsRes] = await Promise.all([
     db
       .prepare(
         "SELECT shelf_key, updated_at FROM shelf_access_rules WHERE access_mode = 'restricted' ORDER BY updated_at DESC",
@@ -194,6 +235,18 @@ export async function getAdminShelfAccessOverview(
         granted_label: string | null;
         created_at: number;
         discord_username: string | null;
+      }>(),
+    db
+      .prepare(
+        `SELECT shelf_key, role_id, role_name, created_at
+         FROM shelf_role_grants
+         ORDER BY created_at ASC`,
+      )
+      .all<{
+        shelf_key: string;
+        role_id: string;
+        role_name: string | null;
+        created_at: number;
       }>(),
   ]);
 
@@ -218,6 +271,23 @@ export async function getAdminShelfAccessOverview(
     }
   }
 
+  const rolesByShelf = new Map<string, Map<string, AccessGrantRole>>();
+  for (const row of roleGrantsRes.results || []) {
+    const normKey = toShelfAccessKey(row.shelf_key);
+    let roleMap = rolesByShelf.get(normKey);
+    if (!roleMap) {
+      roleMap = new Map<string, AccessGrantRole>();
+      rolesByShelf.set(normKey, roleMap);
+    }
+    if (!roleMap.has(row.role_id)) {
+      roleMap.set(row.role_id, {
+        roleId: row.role_id,
+        roleName: row.role_name ?? null,
+        createdAt: row.created_at,
+      });
+    }
+  }
+
   const mergedRules = new Map<string, number>();
   for (const rule of rulesRes.results || []) {
     const normKey = toShelfAccessKey(rule.shelf_key);
@@ -232,6 +302,7 @@ export async function getAdminShelfAccessOverview(
       mode: 'restricted',
       updatedAt,
       allowedUsers: Array.from(grantsByShelf.get(normKey)?.values() || []),
+      allowedRoles: Array.from(rolesByShelf.get(normKey)?.values() || []),
     }));
 
   return { rules };
@@ -242,6 +313,7 @@ export async function putAdminShelfAccessConfig(db: D1Database, rawBody: unknown
     shelfName?: unknown;
     mode?: unknown;
     allowedUsers?: unknown;
+    allowedRoles?: unknown;
   } | null;
 
   const shelfName = typeof body?.shelfName === 'string' ? body.shelfName.trim() : '';
@@ -256,15 +328,18 @@ export async function putAdminShelfAccessConfig(db: D1Database, rawBody: unknown
 
   const shelfKey = toShelfAccessKey(shelfName);
   await ensureShelfAccessTables(db);
-  const { ruleKeys, grantKeys } = await collectMatchingRawAccessKeys(db, shelfKey);
+  const { ruleKeys, grantKeys, roleKeys } = await collectMatchingRawAccessKeys(db, shelfKey);
   const allRuleKeysToClear = Array.from(new Set([shelfKey, ...ruleKeys]));
   const allGrantKeysToClear = Array.from(new Set([shelfKey, ...grantKeys]));
+  const allRoleKeysToClear = Array.from(new Set([shelfKey, ...roleKeys]));
 
   if (mode === 'public') {
     const gPlaceholders = allGrantKeysToClear.map(() => '?').join(', ');
+    const rolePlaceholders = allRoleKeysToClear.map(() => '?').join(', ');
     const rPlaceholders = allRuleKeysToClear.map(() => '?').join(', ');
     await db.batch([
       db.prepare(`DELETE FROM shelf_guest_grants WHERE shelf_key IN (${gPlaceholders})`).bind(...allGrantKeysToClear),
+      db.prepare(`DELETE FROM shelf_role_grants WHERE shelf_key IN (${rolePlaceholders})`).bind(...allRoleKeysToClear),
       db.prepare(`DELETE FROM shelf_access_rules WHERE shelf_key IN (${rPlaceholders})`).bind(...allRuleKeysToClear),
     ]);
     return {
@@ -272,6 +347,7 @@ export async function putAdminShelfAccessConfig(db: D1Database, rawBody: unknown
       shelfKey,
       summary: null as ShelfAccessSummary | null,
       allowedUsers: [] as ShelfAccessGrantUser[],
+      allowedRoles: [] as AccessGrantRole[],
     };
   }
 
@@ -304,9 +380,12 @@ export async function putAdminShelfAccessConfig(db: D1Database, rawBody: unknown
     });
   }
 
+  const dedupedRoles = sanitizeRoleGrantsList(body?.allowedRoles, now);
+
   // Gom toàn bộ UPSERT rule NFC chuẩn + xoá biến thể NFD cũ + DELETE grants cũ + INSERT grants mới vào 1 batch duy nhất
   const legacyRuleKeys = allRuleKeysToClear.filter((k) => k !== shelfKey);
   const gPlaceholders = allGrantKeysToClear.map(() => '?').join(', ');
+  const rolePlaceholders = allRoleKeysToClear.map(() => '?').join(', ');
   const statements: D1PreparedStatement[] = [
     db
       .prepare(
@@ -318,6 +397,7 @@ export async function putAdminShelfAccessConfig(db: D1Database, rawBody: unknown
       )
       .bind(shelfKey, now),
     db.prepare(`DELETE FROM shelf_guest_grants WHERE shelf_key IN (${gPlaceholders})`).bind(...allGrantKeysToClear),
+    db.prepare(`DELETE FROM shelf_role_grants WHERE shelf_key IN (${rolePlaceholders})`).bind(...allRoleKeysToClear),
   ];
   if (legacyRuleKeys.length > 0) {
     const legacyPlaceholders = legacyRuleKeys.map(() => '?').join(', ');
@@ -343,6 +423,23 @@ export async function putAdminShelfAccessConfig(db: D1Database, rawBody: unknown
     );
   }
 
+  for (let i = 0; i < dedupedRoles.length; i += MULTI_INSERT_ROWS_PER_STMT) {
+    const chunk = dedupedRoles.slice(i, i + MULTI_INSERT_ROWS_PER_STMT);
+    const valuesSql = chunk.map(() => '(?, ?, ?, ?)').join(', ');
+    const params: unknown[] = [];
+    for (const r of chunk) {
+      params.push(shelfKey, r.roleId, r.roleName, r.createdAt);
+    }
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO shelf_role_grants (shelf_key, role_id, role_name, created_at)
+           VALUES ${valuesSql}`,
+        )
+        .bind(...params),
+    );
+  }
+
   await db.batch(statements);
 
   return {
@@ -351,8 +448,10 @@ export async function putAdminShelfAccessConfig(db: D1Database, rawBody: unknown
     summary: {
       mode: 'restricted' as const,
       allowedCount: deduped.length,
+      ...(dedupedRoles.length > 0 ? { allowedRoleCount: dedupedRoles.length } : {}),
     },
     allowedUsers: deduped,
+    allowedRoles: dedupedRoles,
   };
 }
 
@@ -387,6 +486,8 @@ export async function prepareShelfAccessForRename(
   const now = Date.now();
   const srcGrantKeys = Array.from(new Set([normOld, ...oldMatches.grantKeys]));
   const srcPlaceholders = srcGrantKeys.map(() => '?').join(', ');
+  const srcRoleKeys = Array.from(new Set([normOld, ...oldMatches.roleKeys]));
+  const srcRolePlaceholders = srcRoleKeys.map(() => '?').join(', ');
   await db.batch([
     db
       .prepare(
@@ -405,6 +506,14 @@ export async function prepareShelfAccessForRename(
          WHERE shelf_key IN (${srcPlaceholders})`,
       )
       .bind(normNew, ...srcGrantKeys),
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO shelf_role_grants (shelf_key, role_id, role_name, created_at)
+         SELECT ?, role_id, role_name, created_at
+         FROM shelf_role_grants
+         WHERE shelf_key IN (${srcRolePlaceholders})`,
+      )
+      .bind(normNew, ...srcRoleKeys),
   ]);
 }
 
@@ -420,13 +529,16 @@ export async function cleanupOldShelfAccessAfterRename(
   const normNew = toShelfAccessKey(newKey);
   if (!normOld || !normNew || normOld === normNew) return;
   await ensureShelfAccessTables(db);
-  const { ruleKeys, grantKeys } = await collectMatchingRawAccessKeys(db, normOld);
+  const { ruleKeys, grantKeys, roleKeys } = await collectMatchingRawAccessKeys(db, normOld);
   const delRuleKeys = Array.from(new Set([normOld, ...ruleKeys]));
   const delGrantKeys = Array.from(new Set([normOld, ...grantKeys]));
+  const delRoleKeys = Array.from(new Set([normOld, ...roleKeys]));
   const gPlaceholders = delGrantKeys.map(() => '?').join(', ');
+  const rolePlaceholders = delRoleKeys.map(() => '?').join(', ');
   const rPlaceholders = delRuleKeys.map(() => '?').join(', ');
   await db.batch([
     db.prepare(`DELETE FROM shelf_guest_grants WHERE shelf_key IN (${gPlaceholders})`).bind(...delGrantKeys),
+    db.prepare(`DELETE FROM shelf_role_grants WHERE shelf_key IN (${rolePlaceholders})`).bind(...delRoleKeys),
     db.prepare(`DELETE FROM shelf_access_rules WHERE shelf_key IN (${rPlaceholders})`).bind(...delRuleKeys),
   ]);
 }

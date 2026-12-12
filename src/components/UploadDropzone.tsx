@@ -34,6 +34,16 @@ interface UploadDropzoneProps {
   onNotify: (message: string, type?: ToastType) => void;
 }
 
+const DISCORD_RELEASE_PING_STORAGE_KEY = 'ofu-discord-release-ping';
+
+function readStoredDiscordPingPreference(): boolean {
+  try {
+    return window.localStorage.getItem(DISCORD_RELEASE_PING_STORAGE_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
+
 export function UploadDropzone({
   open,
   books,
@@ -58,7 +68,11 @@ export function UploadDropzone({
   const [batchShelfCustomName, setBatchShelfCustomName] = useState<string | null>(null);
   const [lockedUploadShelf, setLockedUploadShelf] = useState<string | null>(null);
   const [announceDiscord, setAnnounceDiscord] = useState(false);
+  const [announceDiscordPing, setAnnounceDiscordPing] = useState<boolean>(
+    readStoredDiscordPingPreference,
+  );
   const [pendingDiscordIds, setPendingDiscordIds] = useState<string[]>([]);
+  const [pendingDiscordPing, setPendingDiscordPing] = useState(true);
   const [announcingManual, setAnnouncingManual] = useState(false);
   const [progressState, setProgressState] = useState<{
     completed: number;
@@ -159,6 +173,7 @@ export function UploadDropzone({
     setProgressState({ completed: 0, total: targets.length, currentTitle: targets[0].title });
 
     const shouldAnnounceDiscord = announceDiscord;
+    const shouldPingDiscordRole = announceDiscordPing;
     const { successCount, failCount, warningCount, quotaExceeded, authFailed, uploadedBookIds } =
       await executeSequentialUploadBatch({
         targets,
@@ -211,9 +226,12 @@ export function UploadDropzone({
 
     if (shouldAnnounceDiscord && uploadedBookIds.length > 0 && mountedRef.current) {
       if (!stopRequestedRef.current && failCount === 0 && !quotaExceeded) {
-        await triggerDiscordReleaseAnnouncement(uploadedBookIds, onNotify, onApiError);
+        await triggerDiscordReleaseAnnouncement(uploadedBookIds, onNotify, onApiError, {
+          pingRole: shouldPingDiscordRole,
+        });
       } else {
         setPendingDiscordIds(uploadedBookIds);
+        setPendingDiscordPing(shouldPingDiscordRole);
         onNotify(
           'Tạm hoãn tự gửi thông báo Discord do lô dừng giữa chừng hoặc có tệp lỗi. Bạn có thể bấm gửi thủ công ở góc dưới.',
           'info',
@@ -382,8 +400,17 @@ export function UploadDropzone({
 
           <UploadDiscordReleaseToggle
             checked={announceDiscord}
+            pingRole={announceDiscordPing}
             disabled={uploading}
             onChange={setAnnounceDiscord}
+            onChangePingRole={(nextPing) => {
+              setAnnounceDiscordPing(nextPing);
+              try {
+                window.localStorage.setItem(DISCORD_RELEASE_PING_STORAGE_KEY, nextPing ? '1' : '0');
+              } catch {
+                // Ignore storage quota errors
+              }
+            }}
           />
 
           <UploadQueueList
@@ -445,6 +472,7 @@ export function UploadDropzone({
                     pendingDiscordIds,
                     onNotify,
                     onApiError,
+                    { pingRole: pendingDiscordPing },
                   );
                   if (mountedRef.current) {
                     if (sent) setPendingDiscordIds([]);
