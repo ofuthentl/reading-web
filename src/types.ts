@@ -286,6 +286,12 @@ export type BookAccessSummary = {
   lockedChapterCount: number;
 };
 
+export type PopularOverrideInfo = {
+  sortOrder: number;
+  expiresAt: number | null;
+  updatedAt: number;
+};
+
 export type ShelfRelationType = 'sequel' | 'spinoff' | 'same_universe';
 export type ShelfRelationInputType = ShelfRelationType | 'prequel' | 'main_story';
 

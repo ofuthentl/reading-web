@@ -4,6 +4,7 @@ import type {
   Book,
   BookAccessSummary,
   CustomCollection,
+  PopularOverrideInfo,
   ReadingProgress,
   SaveProgressOptions,
   ShelfAccessSummary,
@@ -161,6 +162,7 @@ export async function fetchLibraryState(): Promise<{
   shelfRatings: Record<string, ShelfRatingSummary>;
   shelfRelations: ShelfRelation[];
   bookAccess?: Record<string, BookAccessSummary>;
+  popularOverrides?: Record<string, PopularOverrideInfo>;
   planToReadShelves: string[];
   planToReadBooks: string[];
   collections: CustomCollection[];
@@ -199,6 +201,7 @@ export async function fetchLibraryState(): Promise<{
     shelfRatings?: Record<string, ShelfRatingSummary>;
     shelfRelations?: ShelfRelation[];
     bookAccess?: Record<string, BookAccessSummary>;
+    popularOverrides?: Record<string, PopularOverrideInfo>;
     planToReadShelves?: string[];
     planToReadBooks?: string[];
     collections?: CustomCollection[];
@@ -271,6 +274,9 @@ export async function fetchLibraryState(): Promise<{
     shelfRelations: Array.isArray(data.shelfRelations) ? data.shelfRelations : [],
     ...(data.bookAccess && typeof data.bookAccess === 'object'
       ? { bookAccess: data.bookAccess }
+      : {}),
+    ...(data.popularOverrides && typeof data.popularOverrides === 'object'
+      ? { popularOverrides: data.popularOverrides }
       : {}),
     planToReadShelves: Array.isArray(data.planToReadShelves) ? data.planToReadShelves : [],
     planToReadBooks: Array.isArray(data.planToReadBooks) ? data.planToReadBooks : [],

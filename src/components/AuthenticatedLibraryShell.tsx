@@ -336,6 +336,7 @@ export function AuthenticatedLibraryShell({
             shelfAltTitles={store.shelfPrefs.altTitles}
             shelfRatings={store.shelfRatings}
             progress={store.progress}
+            popularOverrides={isOwner ? store.popularOverrides : undefined}
             planToReadBookIds={store.planToReadBookIds}
             sessionRole={session.role}
             dailyGoalMinutes={reader.settings.dailyGoalMinutes}
@@ -372,6 +373,8 @@ export function AuthenticatedLibraryShell({
               libraryViewState.setActiveCollectionId(colId);
             }}
             onApiError={onApiError}
+            onNotify={addToast}
+            onPopularOverridesChanged={isOwner ? store.handlePopularOverridesChanged : undefined}
             onCycleTheme={onCycleTheme}
             onUploadClick={
               isOwner

@@ -1,9 +1,11 @@
-import { type CSSProperties, useState } from 'react';
+import { type CSSProperties, useEffect, useState } from 'react';
 import {
-  Bookmark, BookOpen, Calendar, CheckCircle2, HardDrive, Library, Lock, Pencil, RotateCcw, UserRound, X,
+  Bookmark, BookOpen, Calendar, CheckCircle2, Flame, HardDrive, Library, Lock, Pencil, RotateCcw, UserRound, X,
 } from 'lucide-react';
-import type { AuthRole, Book, ReadingProgress } from '@/types';
+import type { AuthRole, Book, PopularOverrideInfo, ReadingProgress } from '@/types';
+import { BookPopularPinPanel } from '@/components/BookPopularPinPanel';
 import { ModalShell } from '@/components/ModalShell';
+import type { ToastType } from '@/hooks/useToast';
 import { formatBytes } from '@/lib/api';
 import {
   computeBookProgressPercent,
@@ -23,6 +25,8 @@ export interface BookInfoModalProps {
   progress?: ReadingProgress;
   isPlanToRead?: boolean;
   sessionRole?: AuthRole;
+  popularOverride?: PopularOverrideInfo;
+  allBookIds?: readonly string[];
   onClose: () => void;
   onOpenBook: (book: Book, jumpTarget?: BookOpenJumpTarget) => void;
   onJumpToShelf: (shelfKey: string) => void;
@@ -33,6 +37,12 @@ export interface BookInfoModalProps {
   onTogglePlanToRead?: (book: Book, nextPlanToRead: boolean) => void;
   onEditBook?: (book: Book) => void;
   onManageBookAccess?: (book: Book) => void;
+  onPopularOverridesChanged?: (
+    popularOverrides: Record<string, PopularOverrideInfo>,
+    weeklyPopular: string[],
+  ) => void;
+  onApiError?: (err: unknown, fallbackMessage: string) => void;
+  onNotify?: (message: string, type?: ToastType) => void;
 }
 
 export function BookInfoModal({
@@ -40,6 +50,8 @@ export function BookInfoModal({
   progress,
   isPlanToRead = false,
   sessionRole,
+  popularOverride,
+  allBookIds = [],
   onClose,
   onOpenBook,
   onJumpToShelf,
@@ -50,10 +62,18 @@ export function BookInfoModal({
   onTogglePlanToRead,
   onEditBook,
   onManageBookAccess,
+  onPopularOverridesChanged,
+  onApiError,
+  onNotify,
 }: BookInfoModalProps) {
   const [ptrPop, setPtrPop] = useState(false);
+  const [pinPanelOpen, setPinPanelOpen] = useState(false);
   const coverUrl = useCoverUrl(book?.cover_key ?? null, Boolean(book));
   const accentRgb = useCoverAccentColor(book?.cover_key ?? null, coverUrl);
+
+  useEffect(() => {
+    setPinPanelOpen(false);
+  }, [book?.id]);
 
   if (!book) return null;
 
@@ -118,6 +138,12 @@ export function BookInfoModal({
             <span className="rounded border border-line bg-subtle px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-ink">
               {book.file_type}
             </span>
+            {sessionRole === 'owner' && popularOverride && (
+              <span className="inline-flex items-center gap-1 rounded border border-amber-500/45 bg-amber-500/12 px-2 py-0.5 text-[11px] font-semibold text-amber-800 dark:border-amber-400/40 dark:text-amber-300">
+                <Flame className="h-3 w-3" />
+                <span>Ghim #{String(popularOverride.sortOrder).padStart(2, '0')}</span>
+              </span>
+            )}
             {guestLockLabel && (
               <span
                 className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium ${
@@ -232,6 +258,20 @@ export function BookInfoModal({
                 </div>
               )}
 
+              {sessionRole === 'owner' && onPopularOverridesChanged && pinPanelOpen && (
+                <BookPopularPinPanel
+                  key={`${book.id}-${popularOverride?.updatedAt ?? 0}`}
+                  bookId={book.id}
+                  bookTitle={displayTitle}
+                  currentOverride={popularOverride}
+                  allBookIds={allBookIds}
+                  onPopularOverridesChanged={onPopularOverridesChanged}
+                  onApiError={onApiError}
+                  onNotify={onNotify}
+                  onClose={() => setPinPanelOpen(false)}
+                />
+              )}
+
               <div className="space-y-1.5">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
                   Giới thiệu nội dung
@@ -331,7 +371,31 @@ export function BookInfoModal({
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {sessionRole === 'owner' && onPopularOverridesChanged && (
+              <button
+                type="button"
+                aria-expanded={pinPanelOpen}
+                onClick={() => setPinPanelOpen((v) => !v)}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition-colors ${
+                  popularOverride
+                    ? 'border-amber-500/45 bg-amber-500/12 text-amber-800 hover:bg-amber-500/20 dark:border-amber-400/40 dark:text-amber-300'
+                    : 'border-line bg-surface text-ink hover:border-line-strong hover:bg-subtle'
+                }`}
+              >
+                <Flame
+                  className={`h-3.5 w-3.5 ${
+                    popularOverride ? 'text-amber-600 dark:text-amber-300' : 'text-amber-500'
+                  }`}
+                />
+                <span>
+                  {popularOverride
+                    ? `Đang ghim #${String(popularOverride.sortOrder).padStart(2, '0')}`
+                    : 'Đẩy lên Thịnh hành'}
+                </span>
+              </button>
+            )}
+
             {sessionRole === 'owner' && onManageBookAccess && (
               <button
                 type="button"

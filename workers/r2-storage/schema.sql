@@ -313,6 +313,14 @@ CREATE TABLE IF NOT EXISTS discord_access_preset_members (
   PRIMARY KEY (preset_id, discord_user_id)
 );
 
+CREATE TABLE IF NOT EXISTS popular_overrides (
+  book_id TEXT PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
+  sort_order INTEGER NOT NULL DEFAULT 1,
+  expires_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_books_shelf ON books(shelf);
 CREATE INDEX IF NOT EXISTS idx_books_created_at ON books(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_progress_updated_at ON reading_progress(updated_at DESC);
@@ -343,3 +351,4 @@ CREATE INDEX IF NOT EXISTS idx_book_role_grants_role ON book_role_grants(role_id
 CREATE INDEX IF NOT EXISTS idx_chapter_grants_user ON chapter_guest_grants(discord_user_id);
 CREATE INDEX IF NOT EXISTS idx_chapter_role_grants_role ON chapter_role_grants(role_id);
 CREATE INDEX IF NOT EXISTS idx_discord_preset_members_user ON discord_access_preset_members(discord_user_id);
+CREATE INDEX IF NOT EXISTS idx_popular_overrides_order ON popular_overrides(sort_order ASC, updated_at DESC);

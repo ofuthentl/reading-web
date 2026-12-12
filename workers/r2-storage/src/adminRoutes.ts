@@ -23,6 +23,7 @@ import {
   runAdminForensicCheck,
   setDiscordGuestBan,
 } from './guestPack';
+import { deleteAdminPopularOverride, putAdminPopularOverride } from './popularOverridesDb';
 import { revokeOwnerSessionsBefore } from './securityStateDb';
 import {
   getAdminShelfAccessOverview,
@@ -187,6 +188,25 @@ export async function tryHandleAdminRoutes(
     const body = await request.json().catch(() => null);
     const updated = await putAdminBookAccessConfig(env.DB, adminBookAccessMatch[1], body);
     return jsonResponse(updated, 200, origin);
+  }
+
+  const adminPopularOverrideMatch = normalizedPath.match(
+    /^\/api\/admin\/popular-overrides\/([^/]+)$/,
+  );
+  if (adminPopularOverrideMatch && request.method === 'PUT') {
+    const body = await request.json().catch(() => null);
+    const updated = await putAdminPopularOverride(env.DB, adminPopularOverrideMatch[1], body);
+    return jsonResponse(updated, 200, origin, {
+      'Cache-Control': 'no-store, private',
+      'X-Robots-Tag': 'noindex, nofollow',
+    });
+  }
+  if (adminPopularOverrideMatch && request.method === 'DELETE') {
+    const deleted = await deleteAdminPopularOverride(env.DB, adminPopularOverrideMatch[1]);
+    return jsonResponse(deleted, 200, origin, {
+      'Cache-Control': 'no-store, private',
+      'X-Robots-Tag': 'noindex, nofollow',
+    });
   }
 
   if (normalizedPath === '/api/admin/anilist/search' && request.method === 'POST') {

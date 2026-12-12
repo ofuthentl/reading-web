@@ -13,6 +13,10 @@ import { ensureCommunityTables, loadAllShelfRatingsMap } from './communityDb';
 import { deleteTargetCommentsSafely } from './communityReactionsDb';
 import { syncDiscordMemberRolesIfStale } from './discordRoles';
 import {
+  cleanupPopularOverridesForBooks,
+  loadActivePopularOverridesMap,
+} from './popularOverridesDb';
+import {
   type ProgressRow,
   deleteReadingProgress,
   ensureGuestProgressTable,
@@ -341,24 +345,30 @@ export async function listBooksAndProgress(env: Env, auth: AuthContext) {
     }
   }
 
-  const [weeklyPopular, catalogSnapshot, shelfRatings, shelfRelations] = await Promise.all([
-    computeWeeklyPopularBookIds(env.DB, rawBooks, 10),
-    loadCatalogEnhancementsSnapshot(
-      env.DB,
-      auth,
-      guestLockedShelfKeys,
-      guestLockedBookIds,
-      rawBooks,
-    ).catch(() => ({
-      planToReadShelves: [] as string[],
-      planToReadBooks: [] as string[],
-      collections: [],
-    })),
-    loadAllShelfRatingsMap(env.DB).catch(() => ({})),
-    loadVisibleShelfRelations(env.DB, auth, existingShelfKeys, guestLockedShelfKeys).catch(
-      () => [],
-    ),
-  ]);
+  const [weeklyPopular, popularOverrides, catalogSnapshot, shelfRatings, shelfRelations] =
+    await Promise.all([
+      computeWeeklyPopularBookIds(env.DB, rawBooks, 10),
+      auth.role === 'owner'
+        ? loadActivePopularOverridesMap(env.DB, new Set(rawBooks.map((b) => b.id))).catch(
+            () => ({}),
+          )
+        : Promise.resolve(undefined),
+      loadCatalogEnhancementsSnapshot(
+        env.DB,
+        auth,
+        guestLockedShelfKeys,
+        guestLockedBookIds,
+        rawBooks,
+      ).catch(() => ({
+        planToReadShelves: [] as string[],
+        planToReadBooks: [] as string[],
+        collections: [],
+      })),
+      loadAllShelfRatingsMap(env.DB).catch(() => ({})),
+      loadVisibleShelfRelations(env.DB, auth, existingShelfKeys, guestLockedShelfKeys).catch(
+        () => [],
+      ),
+    ]);
 
   const effectiveStorage = storage ?? {
     usedBytes: 0,
@@ -384,6 +394,7 @@ export async function listBooksAndProgress(env: Env, auth: AuthContext) {
       ? {
           shelfAccess: accessSnapshot.ownerShelfAccess,
           bookAccess: bookAccessSnapshot.ownerBookAccess,
+          popularOverrides: popularOverrides ?? {},
         }
       : {}),
     storage: effectiveStorage,
@@ -435,6 +446,7 @@ export async function deleteSingleBook(env: Env, bookId: string) {
     env.DB.prepare("DELETE FROM library_ratings WHERE target_type = 'book' AND target_key = ?").bind(bookId).run().catch(() => undefined),
     deleteTargetCommentsSafely(env.DB, 'book', [bookId], ensureCommunityTables),
     cleanupBookAccessRecords(env.DB, [bookId]),
+    cleanupPopularOverridesForBooks(env.DB, [bookId]),
   ]);
   await cleanupOrphanShelves(env.DB, [toShelfAccessKey(existing.shelf)]);
 
@@ -511,6 +523,7 @@ export async function bulkDeleteBooks(env: Env, rawIds: unknown) {
       env.DB.prepare(`DELETE FROM library_ratings WHERE target_type = 'book' AND target_key IN (${placeholders})`).bind(...chunk).run().catch(() => undefined),
       deleteTargetCommentsSafely(env.DB, 'book', chunk, ensureCommunityTables),
       cleanupBookAccessRecords(env.DB, chunk),
+      cleanupPopularOverridesForBooks(env.DB, chunk),
     ]);
   }
 
