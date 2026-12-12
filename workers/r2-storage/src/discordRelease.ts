@@ -29,6 +29,8 @@ export interface DiscordReleaseAnnounceResult {
   ok: boolean;
   configured: boolean;
   mode: 'bot_channel' | 'webhook' | null;
+  pingEnabled: boolean;
+  pingedRoles: number;
   announcedGroups: number;
   announcedBooks: number;
   failedGroups: number;
@@ -206,7 +208,10 @@ export async function announceDiscordReleases(
 ): Promise<DiscordReleaseAnnounceResult> {
   const body = (rawBody && typeof rawBody === 'object' ? rawBody : null) as {
     bookIds?: unknown;
+    pingRole?: unknown;
   } | null;
+
+  const pingEnabled = body?.pingRole !== false;
 
   const bookIds = Array.isArray(body?.bookIds)
     ? Array.from(
@@ -224,6 +229,8 @@ export async function announceDiscordReleases(
       ok: false,
       configured: false,
       mode: null,
+      pingEnabled,
+      pingedRoles: 0,
       announcedGroups: 0,
       announcedBooks: 0,
       failedGroups: 0,
@@ -247,6 +254,8 @@ export async function announceDiscordReleases(
       ok: false,
       configured: true,
       mode: target.mode,
+      pingEnabled,
+      pingedRoles: 0,
       announcedGroups: 0,
       announcedBooks: 0,
       failedGroups: 0,
@@ -317,7 +326,8 @@ export async function announceDiscordReleases(
 
   const appUrl = resolvePublicAppUrl(env);
   const keyChannelUrl = resolveKeyChannelUrl(env);
-  const mentionRoleIds = resolveReleaseRoleIds(env);
+  const configuredRoleIds = resolveReleaseRoleIds(env);
+  const mentionRoleIds = pingEnabled ? configuredRoleIds : [];
 
   let announcedGroups = 0;
   let announcedBooks = 0;
@@ -397,16 +407,23 @@ export async function announceDiscordReleases(
     truncatedGroups > 0
       ? ` (bỏ qua ${truncatedGroups} bộ vượt giới hạn ${MAX_GROUPS_PER_ANNOUNCE} bộ/lô)`
       : '';
+  const pingLabel = !pingEnabled
+    ? 'im lặng (không ping)'
+    : mentionRoleIds.length > 0
+      ? `có ping ${mentionRoleIds.length > 1 ? `${mentionRoleIds.length} role` : 'role'}`
+      : 'không ping (chưa cấu hình DISCORD_RELEASE_ROLE_ID)';
   const message = ok
-    ? `Đã đăng ${announcedGroups} thông báo (${announcedBooks} tập mới) lên kênh Discord.${truncatedNote}`
+    ? `Đã đăng ${announcedGroups} thông báo ${pingLabel} (${announcedBooks} tập) lên kênh Discord.${truncatedNote}`
     : announcedGroups > 0
-      ? `Đã đăng ${announcedGroups} thông báo lên Discord, ${failedGroups} bộ gặp lỗi.${truncatedNote}`
+      ? `Đã đăng ${announcedGroups} thông báo ${pingLabel} lên Discord, ${failedGroups} bộ gặp lỗi.${truncatedNote}`
       : `Không thể gửi thông báo lên Discord (${errors[0] || 'lỗi không xác định'}).`;
 
   return {
     ok,
     configured: true,
     mode: target.mode,
+    pingEnabled,
+    pingedRoles: mentionRoleIds.length,
     announcedGroups,
     announcedBooks,
     failedGroups,

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bell, Check, FolderKanban, Pencil } from 'lucide-react';
+import { Bell, BellOff, BellRing, Check, FolderKanban, Pencil } from 'lucide-react';
 
 const MAX_SHELF_NAME_LENGTH = 120;
 
@@ -151,40 +151,86 @@ export function UploadBatchShelfBar({
 
 interface UploadDiscordReleaseToggleProps {
   checked: boolean;
+  pingRole: boolean;
   disabled: boolean;
   onChange: (nextChecked: boolean) => void;
+  onChangePingRole: (nextPingRole: boolean) => void;
 }
 
 export function UploadDiscordReleaseToggle({
   checked,
+  pingRole,
   disabled,
   onChange,
+  onChangePingRole,
 }: UploadDiscordReleaseToggleProps) {
   return (
-    <label
-      className={`flex cursor-pointer items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs transition-colors ${
+    <div
+      className={`rounded-xl border px-3.5 py-2.5 text-xs transition-colors ${
         checked
           ? 'border-amber-500/45 bg-amber-500/10 text-ink'
           : 'border-line bg-canvas text-ink-muted hover:border-line-strong'
-      } ${disabled ? 'cursor-not-allowed opacity-60' : ''}`}
+      } ${disabled ? 'opacity-60' : ''}`}
     >
-      <input
-        type="checkbox"
-        checked={checked}
-        disabled={disabled}
-        onChange={(event) => onChange(event.target.checked)}
-        className="mt-0.5 h-3.5 w-3.5 shrink-0 cursor-pointer rounded border-line text-accent accent-accent focus:ring-accent disabled:cursor-not-allowed"
-      />
-      <span className="min-w-0 flex-1 space-y-0.5">
-        <span className="inline-flex items-center gap-1.5 font-medium text-ink">
-          <Bell className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-          <span>Thông báo tập mới lên kênh Discord</span>
+      <label className={`flex items-start gap-2.5 ${disabled ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
+        <input
+          type="checkbox"
+          checked={checked}
+          disabled={disabled}
+          onChange={(event) => onChange(event.target.checked)}
+          className="mt-0.5 h-3.5 w-3.5 shrink-0 cursor-pointer rounded border-line text-accent accent-accent focus:ring-accent disabled:cursor-not-allowed"
+        />
+        <span className="min-w-0 flex-1 space-y-0.5">
+          <span className="inline-flex items-center gap-1.5 font-medium text-ink">
+            <Bell className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+            <span>Thông báo tập mới lên kênh Discord</span>
+          </span>
+          <span className="block text-[11px] leading-relaxed text-ink-muted">
+            {checked
+              ? pingRole
+                ? 'Tự gom các tập cùng bộ thành 1 thẻ thông báo kèm ảnh bìa, nút mở thư viện và ping role đã cấu hình.'
+                : 'Tự gom các tập cùng bộ thành 1 thẻ thông báo im lặng (không ping role) kèm ảnh bìa & nút mở thư viện.'
+              : 'Tự gom các tập cùng bộ thành 1 thẻ thông báo kèm ảnh bìa & nút mở thư viện (chọn có ping hoặc không ping).'}
+          </span>
         </span>
-        <span className="block text-[11px] leading-relaxed text-ink-muted">
-          Tự gom các tập cùng bộ thành 1 thẻ thông báo im lặng (0 ping) kèm ảnh bìa &amp; nút mở thư
-          viện sau khi tải xong.
-        </span>
-      </span>
-    </label>
+      </label>
+
+      {checked && (
+        <div
+          role="group"
+          aria-label="Chế độ ping thông báo Discord"
+          className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-amber-500/20 pt-2 pl-6"
+        >
+          <button
+            type="button"
+            disabled={disabled}
+            aria-pressed={pingRole}
+            onClick={() => onChangePingRole(true)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors disabled:cursor-not-allowed ${
+              pingRole
+                ? 'border-amber-600/50 bg-amber-500/20 text-amber-900 shadow-sm dark:border-amber-400/50 dark:text-amber-200'
+                : 'border-line bg-surface text-ink-muted hover:border-line-strong hover:text-ink'
+            }`}
+          >
+            <BellRing className="h-3 w-3 shrink-0" />
+            <span>Có ping role</span>
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            aria-pressed={!pingRole}
+            onClick={() => onChangePingRole(false)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors disabled:cursor-not-allowed ${
+              !pingRole
+                ? 'border-accent/55 bg-accent/15 text-ink shadow-sm'
+                : 'border-line bg-surface text-ink-muted hover:border-line-strong hover:text-ink'
+            }`}
+          >
+            <BellOff className="h-3 w-3 shrink-0" />
+            <span>Không ping (im lặng)</span>
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
