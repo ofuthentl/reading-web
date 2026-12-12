@@ -1,6 +1,7 @@
 import { HttpError, ensureDiscordAccessTable } from './auth';
 import { ensureBookChapterAccessTables } from './bookChapterAccessDb';
 import { ensureDiscordPresetsTables } from './discordPresetsDb';
+import { parseDiscordRolesJson } from './discordRoles';
 import { ensureShelfAccessTables, toShelfAccessKey } from './shelfAccessDb';
 
 const DISCORD_USER_ID_RE = /^\d{5,32}$/;
@@ -39,6 +40,8 @@ export interface DiscordGuestAccessMatrixDto {
   isBanned: boolean;
   strikes: number;
   sessionExpiresAt: number | null;
+  discordRoles: string[];
+  rolesSyncedAt: number;
   shelves: GuestAccessMatrixShelfItem[];
   books: GuestAccessMatrixBookItem[];
   chapters: GuestAccessMatrixChapterItem[];
@@ -80,7 +83,8 @@ export async function getDiscordGuestAccessMatrix(
     await db.batch([
       db
         .prepare(
-          `SELECT discord_username, is_banned, rl_strikes, session_expires_at
+          `SELECT discord_username, is_banned, rl_strikes, session_expires_at,
+                  discord_roles_json, COALESCE(roles_synced_at, 0) AS roles_synced_at
            FROM discord_access
            WHERE discord_user_id = ?`,
         )
@@ -130,6 +134,8 @@ export async function getDiscordGuestAccessMatrix(
     is_banned: number | null;
     rl_strikes: number | null;
     session_expires_at: number | null;
+    discord_roles_json: string | null;
+    roles_synced_at: number | null;
   } | null;
 
   const shelfDisplayByKey = new Map<string, string>();
@@ -208,6 +214,8 @@ export async function getDiscordGuestAccessMatrix(
     strikes: Number(guestRow?.rl_strikes) || 0,
     sessionExpiresAt:
       typeof guestRow?.session_expires_at === 'number' ? guestRow.session_expires_at : null,
+    discordRoles: parseDiscordRolesJson(guestRow?.discord_roles_json),
+    rolesSyncedAt: Number(guestRow?.roles_synced_at ?? 0),
     shelves,
     books,
     chapters,

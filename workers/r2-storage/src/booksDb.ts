@@ -11,6 +11,7 @@ import {
 } from './catalogEnhancementsDb';
 import { ensureCommunityTables, loadAllShelfRatingsMap } from './communityDb';
 import { deleteTargetCommentsSafely } from './communityReactionsDb';
+import { syncDiscordMemberRolesIfStale } from './discordRoles';
 import {
   type ProgressRow,
   deleteReadingProgress,
@@ -160,6 +161,23 @@ export function assertQuota(usedBytes: number, incomingBytes: number, limitBytes
 }
 
 export async function listBooksAndProgress(env: Env, auth: AuthContext) {
+  let effectiveAuth = auth;
+  if (auth.role === 'guest') {
+    const syncRes = await syncDiscordMemberRolesIfStale(
+      env,
+      auth.userId,
+      auth.discordRoles ?? [],
+      auth.rolesSyncedAt ?? 0,
+    ).catch(() => null);
+    if (syncRes?.synced) {
+      effectiveAuth = {
+        ...auth,
+        discordRoles: syncRes.roles,
+        rolesSyncedAt: syncRes.syncedAt,
+      };
+    }
+  }
+
   await Promise.all([
     ensureShelfTagsSchema(env.DB).catch(() => undefined),
     ensureCatalogEnhancementsTables(env.DB).catch(() => undefined),
@@ -211,26 +229,26 @@ export async function listBooksAndProgress(env: Env, auth: AuthContext) {
     env.DB.prepare('SELECT book_id FROM book_guest_packs')
       .all<{ book_id: string }>()
       .catch(() => ({ results: [] as Array<{ book_id: string }> })),
-    auth.role === 'guest'
-      ? loadShelfAccessSnapshot(env.DB, auth).catch(() => {
+    effectiveAuth.role === 'guest'
+      ? loadShelfAccessSnapshot(env.DB, effectiveAuth).catch(() => {
           throw new HttpError(
             'Không thể xác minh phân quyền kệ sách. Vui lòng thử lại sau giây lát.',
             503,
           );
         })
-      : loadShelfAccessSnapshot(env.DB, auth).catch(() => ({
+      : loadShelfAccessSnapshot(env.DB, effectiveAuth).catch(() => ({
           restrictedKeys: new Set<string>(),
           allowedRestrictedKeys: new Set<string>(),
           ownerShelfAccess: {},
         })),
-    auth.role === 'guest'
-      ? loadBookAccessSnapshot(env.DB, auth).catch(() => {
+    effectiveAuth.role === 'guest'
+      ? loadBookAccessSnapshot(env.DB, effectiveAuth).catch(() => {
           throw new HttpError(
             'Không thể xác minh phân quyền tập sách. Vui lòng thử lại sau giây lát.',
             503,
           );
         })
-      : loadBookAccessSnapshot(env.DB, auth).catch(() => ({
+      : loadBookAccessSnapshot(env.DB, effectiveAuth).catch(() => ({
           publicOverrideBookIds: new Set<string>(),
           restrictedBookIds: new Set<string>(),
           allowedRestrictedBookIds: new Set<string>(),

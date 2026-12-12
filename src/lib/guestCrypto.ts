@@ -12,6 +12,8 @@ export interface DiscordGuestRecord {
   strikes: number;
   isBanned: boolean;
   banReason: string | null;
+  discordRoles?: string[];
+  rolesSyncedAt?: number;
   updatedAt: number;
 }
 

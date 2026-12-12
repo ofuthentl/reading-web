@@ -1,15 +1,29 @@
 import { HttpError } from './auth';
-import { toCanonicalChapterKey } from './bookChapterAccessDb';
+import {
+  type BackupBookAccessRule,
+  type BackupChapterAccessRule,
+  type BackupGrantRole,
+  type BackupGrantUser,
+  type BackupShelfAccessRule,
+  validateBackupAccessRules,
+} from './backupAccessHelpers';
 import { MAX_SHELF_NAME_LENGTH, isValidId } from './booksDb';
 import { type HighlightColor, VALID_HIGHLIGHT_COLORS } from './highlightsDb';
 import { toShelfAccessKey } from './shelfAccessDb';
 import { normalizeShelfAltTitles, normalizeShelfTags } from './shelfTagsDb';
 
+export type {
+  BackupBookAccessRule,
+  BackupChapterAccessRule,
+  BackupGrantRole,
+  BackupGrantUser,
+  BackupShelfAccessRule,
+};
+
 export const OWNER_BACKUP_APP_ID = 'ofu-library';
 export const OWNER_BACKUP_SCHEMA_VERSION = 1;
 export const MAX_BACKUP_JSON_BYTES = 5 * 1024 * 1024; // 5 MiB
 
-const DISCORD_SNOWFLAKE_RE = /^\d{5,32}$/;
 const VALID_RELATION_TYPES = new Set(['sequel', 'spinoff', 'same_universe'] as const);
 const MAX_PROGRESS_ROWS = 5000;
 const MAX_BOOKMARK_ROWS = 10000;
@@ -19,8 +33,6 @@ const MAX_RELATION_ROWS = 5000;
 const MAX_PTR_ROWS = 5000;
 const MAX_COLLECTIONS = 60;
 const MAX_SHELVES_PER_COLLECTION = 200;
-const MAX_ACCESS_RULES = 5000;
-const MAX_GRANTS_PER_RULE = 500;
 
 export type OwnerBackupImportMode = 'merge' | 'replace';
 
@@ -88,33 +100,6 @@ export interface BackupCollectionItem {
   shelfKeys: string[];
   createdAt: number;
   updatedAt: number;
-}
-
-export interface BackupGrantUser {
-  discordUserId: string;
-  label: string | null;
-  createdAt: number;
-}
-
-export interface BackupShelfAccessRule {
-  shelfKey: string;
-  mode: 'public' | 'restricted';
-  updatedAt: number;
-  grants: BackupGrantUser[];
-}
-
-export interface BackupBookAccessRule {
-  bookId: string;
-  mode: 'public' | 'restricted';
-  updatedAt: number;
-  grants: BackupGrantUser[];
-}
-
-export interface BackupChapterAccessRule {
-  bookId: string;
-  chapterKey: string;
-  updatedAt: number;
-  grants: BackupGrantUser[];
 }
 
 export interface OwnerBackupData {
@@ -202,24 +187,6 @@ function sanitizeLocatorJson(raw: unknown): string | null {
   if (Object.keys(clean).length === 0) return null;
   const json = JSON.stringify(clean);
   return json.length <= 400 ? json : null;
-}
-
-function validateGrantsList(raw: unknown, fallbackNow: number): BackupGrantUser[] {
-  const arr = asArray(raw, 'grants', MAX_GRANTS_PER_RULE);
-  const byUser = new Map<string, BackupGrantUser>();
-  for (const entry of arr) {
-    const obj = asObject(entry, 'Bản ghi thành viên phân quyền không hợp lệ.');
-    const uid = typeof obj.discordUserId === 'string' ? obj.discordUserId.trim() : '';
-    if (!DISCORD_SNOWFLAKE_RE.test(uid)) {
-      throw new HttpError(`Discord User ID "${uid || '(trống)'}" trong bản sao lưu không hợp lệ.`, 400);
-    }
-    byUser.set(uid, {
-      discordUserId: uid,
-      label: cleanOptionalText(obj.label, 80),
-      createdAt: clampTimestamp(obj.createdAt, fallbackNow),
-    });
-  }
-  return Array.from(byUser.values());
 }
 
 export function validateOwnerBackupPayload(raw: unknown, nowMs = Date.now()): OwnerBackupPayload {
@@ -452,59 +419,7 @@ export function validateOwnerBackupPayload(raw: unknown, nowMs = Date.now()): Ow
   }
 
   // 8. Access Rules (Shelf / Book / Chapter)
-  const accessObj =
-    data.accessRules !== undefined
-      ? asObject(data.accessRules, 'Trường data.accessRules không hợp lệ.')
-      : {};
-  const shelfAccessMap = new Map<string, BackupShelfAccessRule>();
-  for (const item of asArray(accessObj.shelves, 'data.accessRules.shelves', MAX_ACCESS_RULES)) {
-    const obj = asObject(item, 'Luật phân quyền bộ không hợp lệ.');
-    const rawKey = typeof obj.shelfKey === 'string' ? obj.shelfKey.normalize('NFC').trim() : '';
-    const mode = obj.mode;
-    if (!rawKey || rawKey.length > MAX_SHELF_NAME_LENGTH || (mode !== 'public' && mode !== 'restricted')) {
-      throw new HttpError('Luật phân quyền bộ trong accessRules.shelves không hợp lệ.', 400);
-    }
-    const shelfKey = toShelfAccessKey(rawKey);
-    shelfAccessMap.set(shelfKey, {
-      shelfKey,
-      mode,
-      updatedAt: clampTimestamp(obj.updatedAt, nowMs),
-      grants: mode === 'restricted' ? validateGrantsList(obj.grants, nowMs) : [],
-    });
-  }
-
-  const bookAccessMap = new Map<string, BackupBookAccessRule>();
-  for (const item of asArray(accessObj.books, 'data.accessRules.books', MAX_ACCESS_RULES)) {
-    const obj = asObject(item, 'Luật phân quyền tập không hợp lệ.');
-    const bookId = typeof obj.bookId === 'string' ? obj.bookId.trim() : '';
-    const mode = obj.mode;
-    if (!isValidId(bookId) || (mode !== 'public' && mode !== 'restricted')) {
-      throw new HttpError('Luật phân quyền tập trong accessRules.books không hợp lệ.', 400);
-    }
-    bookAccessMap.set(bookId, {
-      bookId,
-      mode,
-      updatedAt: clampTimestamp(obj.updatedAt, nowMs),
-      grants: mode === 'restricted' ? validateGrantsList(obj.grants, nowMs) : [],
-    });
-  }
-
-  const chapterAccessMap = new Map<string, BackupChapterAccessRule>();
-  for (const item of asArray(accessObj.chapters, 'data.accessRules.chapters', MAX_ACCESS_RULES)) {
-    const obj = asObject(item, 'Luật phân quyền chương không hợp lệ.');
-    const bookId = typeof obj.bookId === 'string' ? obj.bookId.trim() : '';
-    const chapterKey =
-      typeof obj.chapterKey === 'string' ? toCanonicalChapterKey(obj.chapterKey) : '';
-    if (!isValidId(bookId) || !chapterKey || chapterKey.length > 120) {
-      throw new HttpError('Luật phân quyền chương trong accessRules.chapters không hợp lệ.', 400);
-    }
-    chapterAccessMap.set(`${bookId}\0${chapterKey}`, {
-      bookId,
-      chapterKey,
-      updatedAt: clampTimestamp(obj.updatedAt, nowMs),
-      grants: validateGrantsList(obj.grants, nowMs),
-    });
-  }
+  const accessRules = validateBackupAccessRules(data.accessRules, nowMs);
 
   return {
     app: OWNER_BACKUP_APP_ID,
@@ -521,11 +436,7 @@ export function validateOwnerBackupPayload(raw: unknown, nowMs = Date.now()): Ow
         books: Array.from(ptrBooksMap.values()),
       },
       collections: Array.from(colsById.values()),
-      accessRules: {
-        shelves: Array.from(shelfAccessMap.values()),
-        books: Array.from(bookAccessMap.values()),
-        chapters: Array.from(chapterAccessMap.values()),
-      },
+      accessRules,
     },
   };
 }

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { BookOpen, FolderLock, ListChecks, Loader2, ShieldOff, Users } from 'lucide-react';
+import { BookOpen, FolderLock, ListChecks, Loader2, Shield, ShieldOff, Users } from 'lucide-react';
 import {
   type DiscordGuestAccessMatrix,
   revokeAllAdminGuestAccess,
@@ -40,6 +40,7 @@ export function AdminGuestAccessMatrixPanel({
   if (!matrix) return null;
 
   const hasAnyGrant = matrix.totalGrants > 0 || matrix.presets.length > 0;
+  const discordRoleCount = matrix.discordRoles?.length ?? 0;
 
   const handleRevokeAll = async () => {
     if (revoking) return;
@@ -67,6 +68,26 @@ export function AdminGuestAccessMatrixPanel({
 
   return (
     <div className="space-y-3 border-t border-line/80 bg-surface/60 px-3.5 py-3 text-[11px]">
+      {discordRoleCount > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 text-ink-muted">
+          <Shield className="h-3 w-3 text-indigo-500" />
+          <span className="font-semibold text-ink">
+            Role Discord đã đồng bộ ({discordRoleCount}):
+          </span>
+          {matrix.discordRoles!.slice(0, 6).map((rid) => (
+            <span
+              key={rid}
+              className="rounded border border-indigo-500/30 bg-indigo-500/10 px-1.5 py-0.5 font-mono text-[10px] text-indigo-700 dark:text-indigo-300"
+            >
+              {rid}
+            </span>
+          ))}
+          {discordRoleCount > 6 && (
+            <span className="text-ink-faint">+{discordRoleCount - 6} role</span>
+          )}
+        </div>
+      )}
+
       {!hasAnyGrant ? (
         <p className="text-ink-muted">
           Thành viên này chưa được cấp quyền riêng nào trên các bộ/tập/chương giới hạn (chỉ đọc các

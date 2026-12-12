@@ -17,6 +17,7 @@ import {
   updateDiscordAccessPreset,
 } from './discordPresetsDb';
 import { announceDiscordReleases } from './discordRelease';
+import { fetchGuildRolesForAdmin, syncAdminSingleGuestRoles } from './discordRoles';
 import {
   listDiscordGuests,
   runAdminForensicCheck,
@@ -77,6 +78,26 @@ export async function tryHandleAdminRoutes(
   if (normalizedPath === '/api/admin/discord-guests' && request.method === 'GET') {
     const list = await listDiscordGuests(env.DB);
     return jsonResponse(list, 200, origin);
+  }
+
+  if (normalizedPath === '/api/admin/discord-roles' && request.method === 'GET') {
+    const refresh = url.searchParams.get('refresh') === '1';
+    const data = await fetchGuildRolesForAdmin(env, refresh);
+    return jsonResponse(data, 200, origin, {
+      'Cache-Control': 'no-store, private',
+      'X-Robots-Tag': 'noindex, nofollow',
+    });
+  }
+
+  const adminSyncRolesMatch = normalizedPath.match(
+    /^\/api\/admin\/discord-guests\/([^/]+)\/sync-roles$/,
+  );
+  if (adminSyncRolesMatch && request.method === 'POST') {
+    const res = await syncAdminSingleGuestRoles(env, adminSyncRolesMatch[1]);
+    return jsonResponse(res, 200, origin, {
+      'Cache-Control': 'no-store, private',
+      'X-Robots-Tag': 'noindex, nofollow',
+    });
   }
 
   const adminBanMatch = normalizedPath.match(/^\/api\/admin\/discord-guests\/([^/]+)\/ban$/);

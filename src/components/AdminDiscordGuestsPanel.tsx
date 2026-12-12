@@ -1,10 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Ban, ChevronDown, ChevronUp, KeyRound, Loader2, LockOpen, RefreshCw } from 'lucide-react';
+import {
+  Ban,
+  ChevronDown,
+  ChevronUp,
+  KeyRound,
+  Loader2,
+  LockOpen,
+  RefreshCw,
+  Shield,
+} from 'lucide-react';
 import { AdminGuestAccessMatrixPanel } from '@/components/AdminGuestAccessMatrixPanel';
 import {
   type DiscordGuestAccessMatrix,
   fetchAdminGuestAccessMatrix,
 } from '@/lib/discordPresetsApi';
+import { syncAdminGuestRoles } from '@/lib/discordRolesApi';
 import type { DiscordGuestRecord } from '@/lib/guestCrypto';
 import type { ToastType } from '@/hooks/useToast';
 
@@ -30,6 +40,7 @@ export function AdminDiscordGuestsPanel({
   const [expandedUserId, setExpandedUserId] = useState<string | null>(null);
   const [matrixByUserId, setMatrixByUserId] = useState<Record<string, DiscordGuestAccessMatrix>>({});
   const [loadingMatrixUserId, setLoadingMatrixUserId] = useState<string | null>(null);
+  const [syncingRolesUserId, setSyncingRolesUserId] = useState<string | null>(null);
   const matrixAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -71,6 +82,23 @@ export function AdminDiscordGuestsPanel({
     }
     setExpandedUserId(userId);
     void loadMatrix(userId);
+  };
+
+  const handleSyncRoles = async (userId: string) => {
+    if (syncingRolesUserId) return;
+    setSyncingRolesUserId(userId);
+    try {
+      const res = await syncAdminGuestRoles(userId);
+      onNotify?.(res.message, res.inGuild === false ? 'warning' : 'success');
+      onRefresh();
+      if (expandedUserId === userId) {
+        void loadMatrix(userId);
+      }
+    } catch (err) {
+      onApiError?.(err, 'Không thể đồng bộ Role Discord cho thành viên này.');
+    } finally {
+      setSyncingRolesUserId(null);
+    }
   };
 
   return (
@@ -134,11 +162,26 @@ export function AdminDiscordGuestsPanel({
                     </div>
                     <p className="mt-0.5 text-[11px] text-ink-muted">
                       ID: {g.discordUserId}
+                      {(g.discordRoles?.length ?? 0) > 0
+                        ? ` · ${g.discordRoles!.length} role Discord`
+                        : ''}
                       {g.strikes > 0 ? ` · Cảnh báo tốc độ: ${g.strikes}` : ''}
                     </p>
                   </div>
 
                   <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={syncingRolesUserId === g.discordUserId}
+                      onClick={() => void handleSyncRoles(g.discordUserId)}
+                      title="Đồng bộ lại danh sách Role mới nhất từ server Discord"
+                      className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/35 bg-indigo-500/10 px-2 py-1.5 text-[11px] font-medium text-indigo-700 transition hover:bg-indigo-500/20 disabled:opacity-45 dark:text-indigo-300"
+                    >
+                      <Shield
+                        className={`h-3 w-3 ${syncingRolesUserId === g.discordUserId ? 'animate-pulse' : ''}`}
+                      />
+                      <span>{syncingRolesUserId === g.discordUserId ? 'Đang sync...' : 'Role'}</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => handleToggleMatrix(g.discordUserId)}
