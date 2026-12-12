@@ -83,27 +83,141 @@ export function splitLegacyReleaseBookFields(
   return { effectiveTitle, misplacedVolume, realAuthor };
 }
 
+const CJK_AUTHOR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const CJK_AUTHOR_RUN_RE =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000\u3001\u3002\u30fb\uff65]+/gu;
+const AUTHOR_BRACKET_RE =
+  /(?:\(([^()]*)\)|（([^（）]*)）|\[([^[\]]*)\]|【([^【】]*)】|［([^［］]*)］|「([^「」]*)」|『([^『』]*)』)/g;
+
+const RELEASE_EXPLICIT_SIDE_RE =
+  /(?:^|[\s\-–—―−_:|：/([（［【.,])(?:ngoại\s+truyện|ngoai\s+truyen|phiên\s+ngoại|phien\s+ngoai|side\s+stor(?:y|ies)|short\s+stor(?:y|ies)|extra|special|bonus|gaiden|ova|oad|ex|sp)(?=$|[\s\-–—―−_:|：/)\]}］】.,]|\d)/iu;
+const RELEASE_SS_TOKEN_RE =
+  /(?:^|[\s\-–—―−_:|：/([（［【.,])ss(?=$|[\s\-–—―−_:|：/)\]}］】.,]|\d)/iu;
+const RELEASE_VOL_NUM_RE =
+  /(?:^|[\s\-–—―−_:|：/([（［【])(?:vol(?:ume)?|tập|tap|quyển|quyen|book|phần|phan|part|v|#)\.?\s*0*(\d{1,3}(?:[.,]\d+)?)(?=$|[\s\-–—―−_:|：/)\]}］】.,~])/giu;
+const RELEASE_SIDE_NUM_RE =
+  /(?:^|[\s\-–—―−_:|：/([（［【])(?:ngoại\s+truyện|ngoai\s+truyen|phiên\s+ngoại|phien\s+ngoai|side\s+stor(?:y|ies)|short\s+stor(?:y|ies)|extra|special|bonus|gaiden|ova|oad|ss|ex|sp)\.?\s*0*(\d{1,3}(?:[.,]\d+)?)(?=$|[\s\-–—―−_:|：/)\]}］】.,~])/giu;
+const RELEASE_PART_RE =
+  /(?:(?:\(\s*|\[\s*|（\s*|【\s*)(?:(?:phần|phan|quyển|quyen|tập|tap)\s+)?(thượng|thuong|trung|hạ|ha)(?:\s*\)|\s*\]|\s*）|\s*】)|(?:^|[\s\-–—―−_:|：/])(?:(?:phần|phan|quyển|quyen|tập|tap)\s+)?(thượng|thuong|trung|hạ|ha)(?=$|\s+(?:ss|ex|sp|extra|special|bonus)(?=$|[\s\-–—―−_:|：/)\]]|$)|\s*(?:[-–—―−_:|：/([（［【)\]]|$)))/iu;
+
+function stripCjkFromReleaseAuthor(raw: string): string {
+  const trimmed = raw.normalize('NFC').replace(/\s+/g, ' ').trim();
+  if (!trimmed || !CJK_AUTHOR_RE.test(trimmed)) return trimmed;
+  const hasLatinOutside = /[A-Za-zÀ-ỹ]/.test(trimmed.replace(AUTHOR_BRACKET_RE, ' '));
+  return trimmed
+    .replace(AUTHOR_BRACKET_RE, (full, g1, g2, g3, g4, g5, g6, g7) => {
+      const inner: string = (g1 ?? g2 ?? g3 ?? g4 ?? g5 ?? g6 ?? g7 ?? '').trim();
+      if (!inner) return ' ';
+      if (CJK_AUTHOR_RE.test(inner)) {
+        if (hasLatinOutside || !/[A-Za-zÀ-ỹ]/.test(inner)) return ' ';
+        return ` ${inner.replace(CJK_AUTHOR_RUN_RE, ' ')} `;
+      }
+      if (!hasLatinOutside && /[A-Za-zÀ-ỹ]/.test(inner)) return ` ${inner} `;
+      return full;
+    })
+    .replace(CJK_AUTHOR_RUN_RE, ' ')
+    .replace(/\(\s*\)|（\s*）|\[\s*\]|【\s*】|［\s*］|「\s*」|『\s*』/g, ' ')
+    .replace(/([,&/×])\s*(?:[,&/×]\s*)+/g, '$1 ')
+    .replace(/^[\s\-–—―−:;/,&×•·]+|[\s\-–—―−:;/,&×•·]+$/g, '')
+    .replace(/\s+,/g, ',')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractReleaseLastNum(text: string, regex: RegExp): number | null {
+  regex.lastIndex = 0;
+  let last: number | null = null;
+  let m = regex.exec(text);
+  while (m !== null) {
+    const n = Number.parseFloat((m[1] || '').replace(',', '.'));
+    if (Number.isFinite(n) && n >= 0) last = n;
+    m = regex.exec(text);
+  }
+  return last;
+}
+
+function extractReleasePart(text: string): { partOrder: number; withoutPart: string } {
+  const m = text.match(RELEASE_PART_RE);
+  if (!m || m.index === undefined) return { partOrder: 0, withoutPart: text };
+  const token = (m[1] || m[2] || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/gi, 'd')
+    .toLowerCase();
+  const partOrder = token === 'thuong' ? 1 : token === 'trung' ? 2 : token === 'ha' ? 3 : 0;
+  const withoutPart = `${text.slice(0, m.index)} ${text.slice(m.index + m[0].length)}`
+    .replace(/^[\s\-–—―−_:|：/]+|[\s\-–—―−_:|：/]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return { partOrder, withoutPart };
+}
+
 export function summarizeGroupAuthors(books: Array<{ title?: string; author: string }>): string {
   const known: string[] = [];
   const seen = new Set<string>();
   for (const book of books) {
     const { realAuthor } = splitLegacyReleaseBookFields(book.title || '', book.author || '');
-    if (!realAuthor || realAuthor.toLocaleLowerCase('vi') === 'không rõ tác giả') continue;
-    const key = realAuthor.toLocaleLowerCase('vi');
+    const cleanAuthor = stripCjkFromReleaseAuthor(realAuthor);
+    if (!cleanAuthor || cleanAuthor.toLocaleLowerCase('vi') === 'không rõ tác giả') continue;
+    const key = cleanAuthor.toLocaleLowerCase('vi');
     if (seen.has(key)) continue;
     seen.add(key);
-    known.push(realAuthor);
+    known.push(cleanAuthor);
   }
   if (known.length === 0) return 'Không rõ tác giả';
   return known.slice(0, 4).join(', ').slice(0, 240);
 }
 
-export function sortBooksNaturally<T extends { title: string; author?: string }>(items: T[]): T[] {
-  return [...items].sort((a, b) => {
-    const effA = splitLegacyReleaseBookFields(a.title, a.author || '').effectiveTitle;
-    const effB = splitLegacyReleaseBookFields(b.title, b.author || '').effectiveTitle;
-    return effA.localeCompare(effB, 'vi', { numeric: true, sensitivity: 'base' });
+export function sortBooksNaturally<T extends { title: string; author?: string; shelf?: string }>(
+  items: T[],
+): T[] {
+  const decorated = items.map((item) => {
+    const eff = splitLegacyReleaseBookFields(item.title, item.author || '').effectiveTitle;
+    const rel = item.shelf ? stripSeriesPrefix(eff, item.shelf) || eff : eff;
+    const { partOrder, withoutPart } = extractReleasePart(rel);
+    const hasExplicitSide = RELEASE_EXPLICIT_SIDE_RE.test(rel);
+    const hasSS = !hasExplicitSide && RELEASE_SS_TOKEN_RE.test(rel);
+    let sideTier = 0;
+    let isVolumeSS = 0;
+    let vol = extractReleaseLastNum(withoutPart, RELEASE_VOL_NUM_RE);
+    if (hasExplicitSide) {
+      sideTier = 1;
+      if (vol === null) vol = extractReleaseLastNum(withoutPart, RELEASE_SIDE_NUM_RE);
+    } else if (hasSS) {
+      if (vol !== null) {
+        isVolumeSS = 1;
+      } else {
+        sideTier = 1;
+        vol = extractReleaseLastNum(withoutPart, RELEASE_SIDE_NUM_RE);
+      }
+    }
+    return {
+      item,
+      eff,
+      sideTier,
+      hasVol: vol !== null ? 0 : 1,
+      vol: vol !== null ? vol : Number.POSITIVE_INFINITY,
+      isVolumeSS,
+      unnumberedBase: vol === null ? withoutPart : '',
+      partOrder,
+    };
   });
+  decorated.sort((a, b) => {
+    if (a.sideTier !== b.sideTier) return a.sideTier - b.sideTier;
+    if (a.hasVol !== b.hasVol) return a.hasVol - b.hasVol;
+    if (a.vol !== b.vol) return a.vol - b.vol;
+    if (a.isVolumeSS !== b.isVolumeSS) return a.isVolumeSS - b.isVolumeSS;
+    if (a.hasVol === 1) {
+      const byBase = a.unnumberedBase.localeCompare(b.unnumberedBase, 'vi', {
+        numeric: true,
+        sensitivity: 'base',
+      });
+      if (byBase !== 0) return byBase;
+    }
+    if (a.partOrder !== b.partOrder) return a.partOrder - b.partOrder;
+    return a.eff.localeCompare(b.eff, 'vi', { numeric: true, sensitivity: 'base' });
+  });
+  return decorated.map((d) => d.item);
 }
 
 export function stripSeriesPrefix(bookTitle: string, shelfName: string): string {

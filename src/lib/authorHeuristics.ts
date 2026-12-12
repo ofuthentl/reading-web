@@ -33,7 +33,56 @@ const SUBTITLE_TITLECASE_KEYWORD_RE =
   /(?:^|\s)(?:(?:hoi|ky)\s+uc|vo\s+danh|bat\s+tu|that\s+nghiep|chuyen\s+sinh|di\s+gioi|phu\s+thuy|hoang\s+tu|cong\s+chua|ma\s+vuong|huyen\s+thoai|bien\s+nien\s+su|eighty\s+six|chronicles?|memor(?:y|ies)|princess|witch|kingdom|empire|oblige|progressive|recollection)(?=$|\s|[?!.,:;…])/i;
 
 const CJK_CHAR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const CJK_RUN_RE =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000\u3001\u3002\u30fb\uff65]+/gu;
+const LATIN_LETTER_RE = /[A-Za-zÀ-ỹ]/;
+const BRACKET_GROUP_RE =
+  /(?:\(([^()]*)\)|（([^（）]*)）|\[([^[\]]*)\]|【([^【】]*)】|［([^［］]*)］|「([^「」]*)」|『([^『』]*)』)/g;
 const VIETNAMESE_DIACRITIC_RE = /[àáâãèéêìíòóôõùúýăđĩũơưạ-ỹ]/i;
+
+/**
+ * Loại bỏ phần tên gốc chữ Nhật/Hán/Hàn (CJK) khỏi chuỗi tên tác giả:
+ * - `"Reki Kawahara (川原礫)"` → `"Reki Kawahara"`
+ * - `"川原礫 (Reki Kawahara)"` → `"Reki Kawahara"`
+ * - `"Reki Kawahara, 川原礫"` → `"Reki Kawahara"`
+ * - `"川原礫"` → `""`
+ */
+export function stripCjkFromAuthor(raw: string): string {
+  if (!raw || !CJK_CHAR_RE.test(raw)) return raw;
+
+  const outsideBrackets = raw.replace(BRACKET_GROUP_RE, ' ');
+  const hasLatinOutside = LATIN_LETTER_RE.test(outsideBrackets);
+
+  let cleaned = raw.replace(
+    BRACKET_GROUP_RE,
+    (full, g1, g2, g3, g4, g5, g6, g7) => {
+      const inner: string = (g1 ?? g2 ?? g3 ?? g4 ?? g5 ?? g6 ?? g7 ?? '').trim();
+      if (!inner) return ' ';
+      const innerHasCjk = CJK_CHAR_RE.test(inner);
+      const innerHasLatin = LATIN_LETTER_RE.test(inner);
+      if (innerHasCjk) {
+        if (hasLatinOutside || !innerHasLatin) return ' ';
+        return ` ${inner.replace(CJK_RUN_RE, ' ')} `;
+      }
+      if (!hasLatinOutside && innerHasLatin) {
+        return ` ${inner} `;
+      }
+      return full;
+    },
+  );
+
+  cleaned = cleaned
+    .replace(CJK_RUN_RE, ' ')
+    .replace(/\(\s*\)|（\s*）|\[\s*\]|【\s*】|［\s*］|「\s*」|『\s*』/g, ' ')
+    .replace(/([,&/×])\s*(?:[,&/×]\s*)+/g, '$1 ')
+    .replace(/^[\s\-–—―−:;/,&×•·]+|[\s\-–—―−:;/,&×•·]+$/g, '')
+    .replace(/\s+,/g, ',')
+    .replace(/\s+/g, ' ')
+    .replace(/^(?:và|and)\s+|\s+(?:và|and)$/giu, '')
+    .trim();
+
+  return cleaned;
+}
 
 export function hasVietnameseDiacritics(input: string): boolean {
   return VIETNAMESE_DIACRITIC_RE.test(input.normalize('NFC'));
@@ -69,8 +118,9 @@ export function cleanAuthorCandidate(raw: string): string {
   let clean = raw.normalize('NFC').replace(/\s+/g, ' ').trim();
   if (!clean) return '';
   clean = clean.replace(AUTHOR_PREFIX_RE, '').trim();
+  clean = stripCjkFromAuthor(clean);
   clean = clean.replace(AUTHOR_ROLE_SUFFIX_RE, '').trim();
-  clean = clean.replace(/^[\s\-–—―−:;/,]+|[\s\-–—―−:;/,]+$/g, '').trim();
+  clean = clean.replace(/^[\s\-–—―−:;/,&×]+|[\s\-–—―−:;/,&×]+$/g, '').trim();
   return clean;
 }
 
@@ -125,13 +175,10 @@ export function isNonAuthorMetadataNoise(raw: string): boolean {
   return false;
 }
 
-export function isLikelySingleAuthorName(part: string, allowCjk = true): boolean {
+export function isLikelySingleAuthorName(part: string): boolean {
   const clean = cleanAuthorCandidate(part);
   if (!clean || isNonAuthorMetadataNoise(clean)) return false;
-
-  if (allowCjk && CJK_CHAR_RE.test(clean)) {
-    return clean.length >= 2 && clean.length <= 24;
-  }
+  if (CJK_CHAR_RE.test(clean)) return false;
 
   const tokens = clean.split(/\s+/).filter(Boolean);
   if (tokens.length === 0 || tokens.length > 4) return false;
@@ -170,7 +217,7 @@ export function splitNormalizedAuthors(raw: string): string[] {
     .filter(Boolean);
 
   if (parts.length === 0 || parts.length > 5) return [];
-  const validParts = parts.filter((p) => isLikelySingleAuthorName(p, true));
+  const validParts = parts.filter((p) => isLikelySingleAuthorName(p));
   if (validParts.length !== parts.length) return [];
 
   const seen = new Set<string>();

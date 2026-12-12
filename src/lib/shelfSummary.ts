@@ -7,6 +7,7 @@ import type {
   ShelfRatingSummary,
 } from '@/types';
 import {
+  buildBookSortMeta,
   computeBookProgressPercent,
   getBookSortTitle,
   getDisplayAuthor,
@@ -57,7 +58,7 @@ function isUniqueSubtitleInShelf(
   const endsWithBareVol = titleEndsWithBareVolume(normTitle);
   if (!matchesSeriesPrefix && !endsWithBareVol) return false;
 
-  const authKey = cleanAuth.toLocaleLowerCase('vi');
+  const authKey = displayAuthor.toLocaleLowerCase('vi');
   if (rawAuthorCounts.size < 2 || (rawAuthorCounts.get(authKey) ?? 0) !== 1) return false;
 
   let hasDominantAuthor = false;
@@ -250,7 +251,9 @@ interface CoverCandidate {
   book: Book;
   index: number;
   tier: number;
+  isSideOrSS: boolean;
   volume: number;
+  partOrder: number;
   matchesShelf: boolean;
   titleLength: number;
 }
@@ -279,10 +282,13 @@ export function pickShelfCoverBook(
   for (let index = 0; index < shelf.books.length; index += 1) {
     const book = shelf.books[index];
     const effectiveTitle = getBookSortTitle(book);
-    const volume = extractVolumeNumber(effectiveTitle);
+    const sortMeta = buildBookSortMeta(effectiveTitle, book.author, shelf.name);
+    const volume =
+      sortMeta.hasVolumeNum === 0 ? sortMeta.volumeNum : extractVolumeNumber(effectiveTitle);
     const hasCover = Boolean(book.cover_key);
-    const isVol1 = volume === 1;
-    const isPositiveVol = volume !== null && volume > 0;
+    const isSideOrSS = sortMeta.sideStoryTier === 1 || sortMeta.isVolumeSS === 1;
+    const isVol1 = !isSideOrSS && volume === 1;
+    const isPositiveVol = !isSideOrSS && volume !== null && volume > 0;
     const seriesName = extractSeriesName(effectiveTitle);
     const matchesShelf = Boolean(seriesName && normalizeKey(seriesName) === shelfKey);
 
@@ -297,7 +303,9 @@ export function pickShelfCoverBook(
       book,
       index,
       tier,
-      volume: isPositiveVol ? volume : Number.POSITIVE_INFINITY,
+      isSideOrSS,
+      volume: volume !== null && volume > 0 ? volume : Number.POSITIVE_INFINITY,
+      partOrder: sortMeta.partOrder,
       matchesShelf,
       titleLength: book.title.trim().length,
     };
@@ -312,9 +320,11 @@ export function pickShelfCoverBook(
 
 function compareCandidates(a: CoverCandidate, b: CoverCandidate): number {
   if (a.tier !== b.tier) return a.tier - b.tier;
+  if (a.isSideOrSS !== b.isSideOrSS) return a.isSideOrSS ? 1 : -1;
   if ((a.tier === 1 || a.tier === 4) && a.volume !== b.volume) {
     return a.volume - b.volume;
   }
+  if (a.partOrder !== b.partOrder) return a.partOrder - b.partOrder;
   if (a.matchesShelf !== b.matchesShelf) return a.matchesShelf ? -1 : 1;
   if (a.titleLength !== b.titleLength) return a.titleLength - b.titleLength;
   return a.index - b.index;

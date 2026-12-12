@@ -153,7 +153,6 @@ query SearchLightNovels($search: String!, $perPage: Int!) {
           node {
             name {
               full
-              native
             }
           }
         }
@@ -189,7 +188,6 @@ interface AniListMediaRaw {
       node?: {
         name?: {
           full?: string | null;
-          native?: string | null;
         } | null;
       } | null;
     } | null> | null;
@@ -271,12 +269,42 @@ export function cleanAniListDescription(raw: string | null | undefined): string 
   return text.length > MAX_CLEAN_DESC_LEN ? `${text.slice(0, MAX_CLEAN_DESC_LEN - 1).trim()}…` : text;
 }
 
+const CJK_AUTHOR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const CJK_AUTHOR_RUN_RE =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000\u3001\u3002\u30fb\uff65]+/gu;
+const AUTHOR_BRACKET_RE =
+  /(?:\(([^()]*)\)|（([^（）]*)）|\[([^[\]]*)\]|【([^【】]*)】|［([^［］]*)］|「([^「」]*)」|『([^『』]*)』)/g;
+
+function stripCjkAuthorName(raw: string): string {
+  const trimmed = raw.normalize('NFC').replace(/\s+/g, ' ').trim();
+  if (!trimmed || !CJK_AUTHOR_RE.test(trimmed)) return trimmed;
+  const hasLatinOutside = /[A-Za-zÀ-ỹ]/.test(trimmed.replace(AUTHOR_BRACKET_RE, ' '));
+  return trimmed
+    .replace(AUTHOR_BRACKET_RE, (full, g1, g2, g3, g4, g5, g6, g7) => {
+      const inner: string = (g1 ?? g2 ?? g3 ?? g4 ?? g5 ?? g6 ?? g7 ?? '').trim();
+      if (!inner) return ' ';
+      if (CJK_AUTHOR_RE.test(inner)) {
+        if (hasLatinOutside || !/[A-Za-zÀ-ỹ]/.test(inner)) return ' ';
+        return ` ${inner.replace(CJK_AUTHOR_RUN_RE, ' ')} `;
+      }
+      if (!hasLatinOutside && /[A-Za-zÀ-ỹ]/.test(inner)) return ` ${inner} `;
+      return full;
+    })
+    .replace(CJK_AUTHOR_RUN_RE, ' ')
+    .replace(/\(\s*\)|（\s*）|\[\s*\]|【\s*】|［\s*］|「\s*」|『\s*』/g, ' ')
+    .replace(/([,&/×])\s*(?:[,&/×]\s*)+/g, '$1 ')
+    .replace(/^[\s\-–—―−:;/,&×•·]+|[\s\-–—―−:;/,&×•·]+$/g, '')
+    .replace(/\s+,/g, ',')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function extractPreferredAuthor(media: AniListMediaRaw): string | null {
   const edges = media.staff?.edges || [];
   let fallbackNonArt: string | null = null;
 
   for (const edge of edges) {
-    const fullName = edge?.node?.name?.full?.trim() || edge?.node?.name?.native?.trim() || '';
+    const fullName = stripCjkAuthorName(edge?.node?.name?.full || '');
     if (!fullName) continue;
     const role = (edge?.role || '').trim().toLowerCase();
 
